@@ -18,6 +18,7 @@ public class GameLogicSystem : ISystem
     private QueryDescription _enemyQuery = new QueryDescription().WithAll<Enemy, Transform, RigidBody>();
     private QueryDescription _projectileQuery = new QueryDescription().WithAll<Projectile, Transform>();
     private QueryDescription _playerQuery = new QueryDescription().WithAll<Player, Transform>();
+    private QueryDescription _lifetimeQuery = new QueryDescription().WithAll<Lifetime>();
 
     public GameLogicSystem(World world, IInputContext input, PhysicsSystem physics)
     {
@@ -58,15 +59,17 @@ public class GameLogicSystem : ISystem
             {
                 if (rb.IsCreated)
                 {
-                    // Social Distancing: Add a small per-enemy offset based on its unique index/pos to prevent perfect stacking
-                    var offset = new Vector3(MathF.Sin(e.Id * 0.7f), 0, MathF.Cos(e.Id * 0.7f)) * 0.8f;
+                    // Social Distancing: Use a larger offset and e.Id for variance
+                    float phase = e.Id % 100;
+                    var offset = new Vector3(MathF.Sin(phase * 0.7f), 0, MathF.Cos(phase * 0.7f)) * 1.5f;
                     var dir = (playerPos.Value + offset) - t.Position;
                     dir.Y = 0;
                     if (dir.LengthSquared() > 0.01f)
                     {
                         dir = Vector3.Normalize(dir);
                         var currentVel = _physics.GetLinearVelocity(rb.Handle);
-                        _physics.SetLinearVelocity(rb.Handle, new Vector3(dir.X * 4f, currentVel.Y, dir.Z * 4f));
+                        // Increase speed slightly for better chase feel
+                        _physics.SetLinearVelocity(rb.Handle, new Vector3(dir.X * 6f, currentVel.Y, dir.Z * 6f));
                     }
                 }
             });
@@ -114,6 +117,16 @@ public class GameLogicSystem : ISystem
             }
         }
         */
+
+        // 5. Lifetime Cleanup
+        _world.Query(in _lifetimeQuery, (Entity e, ref Lifetime lt) =>
+        {
+            lt.RemainingSeconds -= dt;
+            if (lt.RemainingSeconds <= 0 && _world.IsAlive(e))
+            {
+                toDestroy.Add(e);
+            }
+        });
 
         // Apply Logic
         foreach(var e in toDestroy) 
@@ -176,16 +189,16 @@ public class GameLogicSystem : ISystem
     private void SpawnProjectile(Transform shooterTx)
     {
         var forward = Vector3.Transform(Vector3.UnitZ, shooterTx.Rotation);
-        var spawnPos = shooterTx.Position + forward * 1.5f + Vector3.UnitY * 0.5f;
+        // Spawn slightly further out to avoid colliding with player's own mesh (Scale 2.0 = Radius ~1.0+)
+        var spawnPos = shooterTx.Position + forward * 2.5f + Vector3.UnitY * 0.5f;
         
         var projectile = _world.Create(
             new Transform(spawnPos) { Scale = new Vector3(0.15f) },
             new MeshRenderer("test") { Color = new Vector4(1, 0, 0, 1) },
-            new RigidBody(BodyType.Dynamic, 0.1f) { InitialVelocity = forward * 40f }, // Faster, Lighter
+            new RigidBody(BodyType.Dynamic, 0.1f) { InitialVelocity = forward * 50f }, 
             new Collider(ColliderType.Sphere, new Vector3(0.15f)),
-            new Projectile() // Tag
+            new Projectile(), // Tag
+            new Lifetime(3.0f) // Die after 3 seconds
         );
-        
-        // No need to manually set velocity anymore
     }
 }

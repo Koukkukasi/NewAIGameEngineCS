@@ -1,0 +1,18 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Shared -> C:\Users\ilmiv\NewAIGameEngineC#\src\Shared\bin\Debug\net10.0\Shared.dll
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(78,13): warning CS0219: The variable 'resetGame' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+  Engine -> C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\bin\Debug\net10.0\Engine.dll
+  Game -> C:\Users\ilmiv\NewAIGameEngineC#\src\Game\bin\Debug\net10.0\Game.dll
+
+Build succeeded.
+
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(78,13): warning CS0219: The variable 'resetGame' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+    3 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:00.99

@@ -81,9 +81,10 @@ public struct PoseIntegratorCallbacks : IPoseIntegratorCallbacks
         var gravityWide = Vector3Wide.Broadcast(Gravity);
         velocity.Linear += gravityWide * dt;
         
-        // Simple Damping
-        var linearDamping = new Vector<float>(1f - LinearDamping);
-        var angularDamping = new Vector<float>(1f - AngularDamping);
+        // Time-scaled Damping
+        // v = v * (1 - damping * dt)
+        var linearDamping = Vector<float>.One - (new Vector<float>(LinearDamping) * dt);
+        var angularDamping = Vector<float>.One - (new Vector<float>(AngularDamping) * dt);
         
         velocity.Linear *= linearDamping;
         velocity.Angular *= angularDamping;

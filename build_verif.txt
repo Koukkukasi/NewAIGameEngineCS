@@ -1,0 +1,20 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  Shared -> C:\Users\ilmiv\NewAIGameEngineC#\src\Shared\bin\Debug\net10.0\Shared.dll
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_cameraSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_renderSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Rendering\Mesh.cs(24,33): error CS0233: 'Vertex' does not have a predefined size, therefore sizeof can only be used in an unsafe context [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+
+Build FAILED.
+
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_cameraSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_renderSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Rendering\Mesh.cs(24,33): error CS0233: 'Vertex' does not have a predefined size, therefore sizeof can only be used in an unsafe context [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+    4 Warning(s)
+    1 Error(s)
+
+Time Elapsed 00:00:01.15

@@ -9,9 +9,12 @@ internal class Program
 {
     private static void Main(string[] args)
     {
-        Console.WriteLine("Starting Gemini Engine Game...");
-        
-        using var engine = new GameEngine("Gemini Engine Game", 1280, 720);
+        // Force Console
+        AllocConsole();
+        Console.Title = "[BRAIN] NewAIGameEngine Terminal";
+        Console.WriteLine("Starting NewAIGameEngine C#...");
+
+        using var engine = new GameEngine("NewAIGameEngine C#", 1600, 900);
         
         // Systems
         PlayerSystem? playerSystem = null;
@@ -33,15 +36,15 @@ internal class Program
                 new MeshRenderer("test") { Color = new Vector4(0, 0, 1, 1) }, // Blue Player
                 new RigidBody(BodyType.Dynamic, 5f), // Heavier to ram things!
                 new Collider(ColliderType.ConvexHull, Vector3.One, "output.glb"), 
-                new Player() { Speed = 10.0f }
+                new Player() { Speed = 20.0f }
             );
 
             // Create Main Camera (Top-Down Shooter Style)
             // Steeper angle (85 degrees down) to see the arena clearly
             engine.World.Create(
                 new Transform(new Vector3(0, 40, 5)) { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 1.48f) }, 
-                new Camera(60f, 0.1f, 200f),
-                new CameraFollow() { Target = player, Offset = new Vector3(0, 8, -6), SmoothSpeed = 6f }
+                new Camera(60f, 0.1f, 1000f),
+                new CameraFollow() { Target = player, Offset = new Vector3(0, 50, -25), SmoothSpeed = 8f }
             );
 
             // Create Environment
@@ -85,13 +88,13 @@ internal class Program
             );
         }
 
-        // 1. Static Floor (Big enough to catch the monkeys)
-        CreateStaticBox(new(0, -5, 0), new(100, 1, 100), new(0.2f, 0.2f, 0.2f, 1)); // Grey Floor
-
-        // 2. Arena Walls
-        CreateStaticBox(new(-10, 0, 0), new(1, 4, 20), new(0.4f, 0.2f, 0.2f, 1)); 
-        CreateStaticBox(new(10, 0, 0), new(1, 4, 20), new(0.4f, 0.2f, 0.2f, 1));
-        CreateStaticBox(new(0, 0, -10), new(20, 4, 1), new(0.4f, 0.2f, 0.2f, 1));
-        CreateStaticBox(new(0, 0, 10), new(20, 4, 1), new(0.4f, 0.2f, 0.2f, 1));
+        // Massive Arena Visuals
+        CreateStaticBox(new(0, -5, 0), new(200, 1, 200), new(0.3f, 0.35f, 0.4f, 1)); // Massive Brighter Slate Floor
+        CreateStaticBox(new(-100, 0, 0), new(1, 4, 200), new(0.6f, 0.3f, 0.3f, 1)); 
+        CreateStaticBox(new(100, 0, 0), new(1, 4, 200), new(0.6f, 0.3f, 0.3f, 1));
+        CreateStaticBox(new(0, 0, -100), new(200, 4, 1), new(0.6f, 0.3f, 0.3f, 1));
+        CreateStaticBox(new(0, 0, 100), new(200, 4, 1), new(0.6f, 0.3f, 0.3f, 1));
     }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool AllocConsole();
 }

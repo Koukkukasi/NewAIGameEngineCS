@@ -11,7 +11,7 @@ internal class Program
     {
         Console.WriteLine("Starting Gemini Engine Demos (Systems Version)...");
         
-        using var engine = new GameEngine("Gemini Engine Demos", 1280, 720);
+        using var engine = new GameEngine("NewAIGameEngine C# Demos", 1600, 900);
         
         // Systems
         PlayerSystem? playerSystem = null;
@@ -29,30 +29,30 @@ internal class Program
 
             // Create Local Player
             var player = engine.World.Create(
-                new Transform(new Vector3(0, 5, 0)),
-                new MeshRenderer("test") { Color = new Vector4(0, 0, 1, 1) }, // Blue
-                new RigidBody(BodyType.Dynamic, 1f),
-                new Collider(ColliderType.Capsule, new Vector3(0.5f, 1f, 0.5f)),
-                new Player() { Speed = 8.0f } // Tag as Player
+                new Transform(new Vector3(0, 5, 0)) { Scale = new Vector3(2f) }, 
+                new MeshRenderer("cube") { Color = new Vector4(0, 0, 1, 1) }, // Blue Cube for stability
+                new RigidBody(BodyType.Dynamic, 2f),
+                new Collider(ColliderType.Box, new Vector3(2f)),
+                new Player() { Speed = 20.0f }
             );
-
-            // Create Main Camera with Follow (Top-Down)
+ 
+            // Create Main Camera with Follow (Top-Down Shooter Angle)
             engine.World.Create(
-                new Transform(new Vector3(0, 15, 0)) { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2.0f + 0.1f) }, 
-                new Camera(60f, 0.1f, 100f),
-                new CameraFollow() { Target = player, Offset = new Vector3(0, 20, 1), SmoothSpeed = 5f }
+                new Transform(new Vector3(0, 40, 5)) { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 1.48f) }, 
+                new Camera(60f, 0.1f, 1000f),
+                new CameraFollow() { Target = player, Offset = new Vector3(0, 50, -25), SmoothSpeed = 8f }
             );
 
+            // Register systems to engine for automatic updates
+            if (playerSystem != null) engine.Systems.Add(playerSystem);
+            
             // Environment
             CreateEnvironment(engine);
         };
 
         engine.OnUpdate += (delta) => 
         {
-            // Run Systems
-            playerSystem?.Update((float)delta);
-            gameLogicSystem?.Update(engine.Window.Time);
-            cameraSystem?.Update((float)delta);
+            // Scene-specific logic can go here
         };
 
         engine.Run();
@@ -70,10 +70,11 @@ internal class Program
             );
         }
 
-        CreateStaticBox(new(0, -2, 0), new(20, 1, 20), new(0.2f, 0.2f, 0.2f, 1)); // Floor
-        CreateStaticBox(new(-10, 0, 0), new(1, 4, 20), new(0.4f, 0.2f, 0.2f, 1)); // Wall
-        CreateStaticBox(new(10, 0, 0), new(1, 4, 20), new(0.4f, 0.2f, 0.2f, 1)); // Wall
-        CreateStaticBox(new(0, 0, -10), new(20, 4, 1), new(0.4f, 0.2f, 0.2f, 1)); // Wall
-        CreateStaticBox(new(0, 0, 10), new(20, 4, 1), new(0.4f, 0.2f, 0.2f, 1)); // Wall
+        // Massive Arena Visuals
+        CreateStaticBox(new(0, -2, 0), new(200, 1, 200), new(0.3f, 0.35f, 0.4f, 1)); // Brighter Slate Floor
+        CreateStaticBox(new(-100, 0, 0), new(1, 4, 200), new(0.6f, 0.3f, 0.3f, 1)); // Reddish Walls
+        CreateStaticBox(new(100, 0, 0), new(1, 4, 200), new(0.6f, 0.3f, 0.3f, 1));
+        CreateStaticBox(new(0, 0, -100), new(200, 4, 1), new(0.6f, 0.3f, 0.3f, 1));
+        CreateStaticBox(new(0, 0, 100), new(200, 4, 1), new(0.6f, 0.3f, 0.3f, 1));
     }
 }

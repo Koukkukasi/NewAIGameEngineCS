@@ -28,26 +28,11 @@ public class CameraSystem : ISystem
                 t.Position = Vector3.Lerp(t.Position, desiredPos, dt * follow.SmoothSpeed);
                 
                 // 2. Look At Player
-                var forward = Vector3.Normalize(targetTx.Position - t.Position);
-                var worldUp = Vector3.UnitY;
-                
-                // If we are looking almost straight down, use world forward as up
-                if (MathF.Abs(Vector3.Dot(forward, worldUp)) > 0.99f)
+                var lookAt = Matrix4x4.CreateLookAt(t.Position, targetTx.Position, Vector3.UnitY);
+                if (Matrix4x4.Invert(lookAt, out var inverted))
                 {
-                    worldUp = -Vector3.UnitZ;
+                    t.Rotation = Quaternion.CreateFromRotationMatrix(inverted);
                 }
-
-                var right = Vector3.Normalize(Vector3.Cross(worldUp, forward));
-                var up = Vector3.Cross(forward, right);
-                
-                var lookMatrix = new Matrix4x4(
-                    right.X, right.Y, right.Z, 0,
-                    up.X, up.Y, up.Z, 0,
-                    forward.X, forward.Y, forward.Z, 0,
-                    0, 0, 0, 1
-                );
-                
-                t.Rotation = Quaternion.CreateFromRotationMatrix(lookMatrix);
             }
         });
     }

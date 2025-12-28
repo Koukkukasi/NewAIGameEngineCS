@@ -14,9 +14,11 @@ public class AntigravityFactory
 
     public async Task<string?> GenerateAssetAsync(string prompt)
     {
-        Console.WriteLine($"[AntigravityFactory] Processing Prompt: {prompt}");
+        Console.WriteLine($"\n[Brain] INTENT DETECTED: CREATE_OBJECT");
+        Console.WriteLine($"[Brain] Parameters: \"{prompt}\"");
+        Console.WriteLine($"[Brain] Dispatching Order to Factory (BlenderInstance_01)...");
 
-        // 1. Generate Python Script (Simulating Gemini API for now)
+        // 1. Generate Python Script (Simulating Gemini API/Brain thinking)
         string script = GenerateBlenderScript(prompt);
         
         string scriptPath = Path.Combine(_tempDir, "live_construction.py");
@@ -27,12 +29,14 @@ public class AntigravityFactory
         await File.WriteAllTextAsync(scriptPath, script);
 
         // 2. Run Blender Headless
-        Console.WriteLine("[AntigravityFactory] Executing Blender Factory...");
+        Console.WriteLine("[Factory] Initializing Headless Workspace...");
+        Console.WriteLine("[Factory] Running Procedural Generation Script...");
         bool success = await RunBlenderAsync(scriptPath);
 
         if (success && File.Exists(exportPath))
         {
-            Console.WriteLine($"[AntigravityFactory] Asset Solidified: {exportPath}");
+            Console.WriteLine($"[Factory] Exporting 'live_output.glb'... Done.");
+            Console.WriteLine($"[Antigravity] Asset Solidified and Delivered to Engine.\n");
             return exportPath;
         }
 
@@ -68,37 +72,62 @@ public class AntigravityFactory
 
     private string GenerateBlenderScript(string prompt)
     {
-        // Simple logic to vary the generated asset based on the prompt (simulating LLM)
-        string baseScript = @"
+        string p = prompt.ToLower();
+        
+        // Initial Cleanup
+        string script = @"
 import bpy
 bpy.ops.object.select_all(action='SELECT')
 bpy.ops.object.delete()
 ";
 
-        if (prompt.ToLower().Contains("spike") || prompt.ToLower().Contains("sharp"))
+        // Logic for "Hexagonal Pillar"
+        if (p.Contains("hex") || p.Contains("pillar"))
         {
-            return baseScript + @"
+            int sides = p.Contains("hex") ? 6 : 4;
+            float height = p.Contains("tall") ? 6.0f : 2.0f;
+            
+            script += $@"
+bpy.ops.mesh.primitive_cylinder_add(vertices={sides}, radius=1, depth={height})
+obj = bpy.context.active_object
+obj.name = 'LiveAsset'
+";
+        }
+        else if (p.Contains("spike") || p.Contains("sharp"))
+        {
+            script += @"
 bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=1, height=4)
 obj = bpy.context.active_object
 obj.name = 'LiveAsset'
 ";
         }
-        
-        if (prompt.ToLower().Contains("tower") || prompt.ToLower().Contains("pillar"))
+        else
         {
-            return baseScript + @"
-bpy.ops.mesh.primitive_cube_add(size=1)
-obj = bpy.context.active_object
-obj.scale = (1, 1, 5)
-obj.name = 'LiveAsset'
-";
-        }
-
-        // Default to a sphere if we don't recognize the prompt
-        return baseScript + @"
+            script += @"
 bpy.ops.mesh.primitive_uv_sphere_add(radius=1.5)
 obj = bpy.context.active_object
 obj.name = 'LiveAsset'
 ";
+        }
+
+        // Handle Color (Simulating Material Baking for visualization)
+        if (p.Contains("red"))
+        {
+            script += @"
+mat = bpy.data.materials.new(name='AI_Material')
+mat.diffuse_color = (1, 0, 0, 1)
+obj.data.materials.append(mat)
+";
+        }
+        else if (p.Contains("blue"))
+        {
+            script += @"
+mat = bpy.data.materials.new(name='AI_Material')
+mat.diffuse_color = (0, 0, 1, 1)
+obj.data.materials.append(mat)
+";
+        }
+
+        return script;
     }
 }

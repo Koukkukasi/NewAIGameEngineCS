@@ -44,6 +44,7 @@ public class GameEngine : IDisposable
         _window.Load += OnWindowLoad;
         _window.Update += OnWindowUpdate;
         _window.Render += OnWindowRender;
+        _window.Resize += OnWindowResize;
         _window.Closing += OnWindowClosing;
         
         _window.Closing += OnWindowClosing;
@@ -101,25 +102,43 @@ public class GameEngine : IDisposable
             }
         }
 
-        // Test Input (P for Prompt)
+        // Quick Spawn Shortcuts (No Console Required!)
         if (_input != null && _input.Keyboards.Count > 0)
         {
             var keyboard = _input.Keyboards[0];
-            if (keyboard.IsKeyPressed(Key.P))
+            
+            // 1 = RED HEXAGONAL PILLAR
+            if (keyboard.IsKeyPressed(Key.Number1))
             {
-                 // Prompting logic (Usually we'd want a text input, but for MVP we hardcode or use Console)
-                 Console.WriteLine("[Gemini] Enter prompt for live asset generation:");
-                 string? prompt = Console.ReadLine();
-                 if (!string.IsNullOrEmpty(prompt))
-                 {
-                     _geminiLive.GenerateFromPrompt(prompt);
-                 }
+                Console.WriteLine("\n[Brain] INTENT DETECTED: CREATE_OBJECT");
+                Console.WriteLine("[Brain] Parameters: \"tall, red, hexagonal pillar\"");
+                Console.WriteLine("[Brain] Dispatching Order to Factory...");
+                _geminiLive.GenerateFromPrompt("tall red hexagonal pillar");
+            }
+            
+            // 2 = BLUE SPIKE
+            if (keyboard.IsKeyPressed(Key.Number2))
+            {
+                Console.WriteLine("\n[Brain] INTENT DETECTED: CREATE_OBJECT");
+                Console.WriteLine("[Brain] Parameters: \"sharp blue spike\"");
+                Console.WriteLine("[Brain] Dispatching Order to Factory...");
+                _geminiLive.GenerateFromPrompt("sharp blue spike");
+            }
+            
+            // 3 = GREEN SPHERE
+            if (keyboard.IsKeyPressed(Key.Number3))
+            {
+                Console.WriteLine("\n[Brain] INTENT DETECTED: CREATE_OBJECT");
+                Console.WriteLine("[Brain] Parameters: \"green sphere\"");
+                Console.WriteLine("[Brain] Dispatching Order to Factory...");
+                _geminiLive.GenerateFromPrompt("green sphere");
             }
         }
 
         // Update all registered systems
         foreach (var system in _systems)
         {
+            if (system is Engine.ECS.Systems.RenderSystem) continue;
             system.Update(dt);
         }
         
@@ -144,6 +163,11 @@ public class GameEngine : IDisposable
             
             _renderer.End();
         }
+    }
+
+    private void OnWindowResize(Vector2D<int> size)
+    {
+        _renderer?.OnResize(size);
     }
 
     private void OnWindowClosing()

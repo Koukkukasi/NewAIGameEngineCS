@@ -30,8 +30,8 @@ public class PlayerSystem : ISystem
         Vector2 inputDir = Vector2.Zero;
         if (keyboard.IsKeyPressed(Key.W)) inputDir.Y = -1; // Screen Up
         if (keyboard.IsKeyPressed(Key.S)) inputDir.Y = 1;  // Screen Down
-        if (keyboard.IsKeyPressed(Key.A)) inputDir.X = -1; // Screen Left
-        if (keyboard.IsKeyPressed(Key.D)) inputDir.X = 1;  // Screen Right
+        if (keyboard.IsKeyPressed(Key.A)) inputDir.X = 1;  // Swap: A is now positive X relative to camera
+        if (keyboard.IsKeyPressed(Key.D)) inputDir.X = -1; // Swap: D is now negative X relative to camera
 
         // 2. Get Camera Directions
         Vector3 camForward = Vector3.UnitZ;

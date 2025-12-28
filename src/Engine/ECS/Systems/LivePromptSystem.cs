@@ -49,10 +49,16 @@ public class LivePromptSystem : ISystem
                 // Hot-Reload the "live" mesh slot
                 _renderSystem.ReloadMesh("live", assetPath);
 
+                // Determine color from prompt
+                Vector4 color = new Vector4(0.8f, 0.2f, 0.8f, 1.0f); // default purple
+                if (prompt.ToLower().Contains("red")) color = new Vector4(1, 0, 0, 1);
+                if (prompt.ToLower().Contains("blue")) color = new Vector4(0, 0, 1, 1);
+                if (prompt.ToLower().Contains("green")) color = new Vector4(0, 1, 0, 1);
+
                 // Spawn a new physical entity with this mesh
                 _world.Create(
                     new Transform(new Vector3(0, 15, 0)) { Scale = Vector3.One },
-                    new MeshRenderer("live") { Color = new Vector4(0.8f, 0.2f, 0.8f, 1.0f) }, // Purple for Live assets
+                    new MeshRenderer("live") { Color = color },
                     new RigidBody(BodyType.Dynamic, 2.0f),
                     new Collider(ColliderType.ConvexHull, Vector3.One, "live_output.glb")
                 );

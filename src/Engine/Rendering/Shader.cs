@@ -73,8 +73,8 @@ public class Shader : IDisposable
     {
         int location = _gl.GetUniformLocation(_handle, name);
         if (location == -1) return;
-        // Transpose = false because C# Row-Major memory layout MATCHES OpenGL Column-Major memory layout.
-        _gl.UniformMatrix4(location, 1, false, (float*)&value);
+        // Transpose = true because System.Numerics is Row-Major and GLSL is Column-Major.
+        _gl.UniformMatrix4(location, 1, true, (float*)&value);
     }
 
     public void SetUniform(string name, System.Numerics.Vector4 value)
@@ -82,6 +82,13 @@ public class Shader : IDisposable
         int location = _gl.GetUniformLocation(_handle, name);
         if (location == -1) return;
         _gl.Uniform4(location, value.X, value.Y, value.Z, value.W);
+    }
+
+    public void SetUniform(string name, System.Numerics.Vector3 value)
+    {
+        int location = _gl.GetUniformLocation(_handle, name);
+        if (location == -1) return;
+        _gl.Uniform3(location, value.X, value.Y, value.Z);
     }
 
     public void Dispose()

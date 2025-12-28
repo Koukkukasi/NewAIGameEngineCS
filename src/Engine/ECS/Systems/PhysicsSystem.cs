@@ -76,6 +76,12 @@ public class PhysicsSystem : IDisposable, ISystem
             shapeIndex = _simulation.Shapes.Add(sphere);
             if (b.Type == BodyType.Dynamic) inertia = sphere.ComputeInertia(b.Mass);
         }
+        else if (c.Type == ColliderType.Capsule)
+        {
+            var capsule = new BepuPhysics.Collidables.Capsule(c.Size.X, c.Size.Y); // Radius, Length
+            shapeIndex = _simulation.Shapes.Add(capsule);
+            if (b.Type == BodyType.Dynamic) inertia = capsule.ComputeInertia(b.Mass);
+        }
         else if (c.Type == ColliderType.ConvexHull && !string.IsNullOrEmpty(c.MeshID))
         {
             // Retrieve vertex data from ModelLoader (We need a way to access the raw data)

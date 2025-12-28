@@ -1,0 +1,17 @@
+Starting Gemini Engine Demos...
+OpenGL Initialized: 3.3.0 Core Profile Context 24.10.02.240502
+Renderer: AMD Radeon(TM) 610M
+Unhandled exception. System.IO.DirectoryNotFoundException: Could not find a part of the path 'C:\Users\ilmiv\NewAIGameEngineC#\assets\shaders\shader.vert'.
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.CreateFile(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options)
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.Open(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.OSFileStreamStrategy..ctor(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.Strategies.FileStreamHelpers.ChooseStrategyCore(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.StreamReader.ValidateArgsAndOpenPath(String path, Int32 bufferSize)
+   at System.IO.File.ReadAllText(String path, Encoding encoding)
+   at Engine.Rendering.Shader..ctor(GL gl, String vertexPath, String fragmentPath) in C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Rendering\Shader.cs:line 14
+   at Engine.Rendering.OpenGLRenderer.Initialize() in C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Rendering\OpenGLRenderer.cs:line 41
+   at Engine.GameEngine.OnWindowLoad() in C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs:line 50
+   at Silk.NET.Windowing.Internals.ViewImplementationBase.Initialize()
+   at Silk.NET.Windowing.WindowExtensions.Run(IView view)
+   at Engine.GameEngine.Run() in C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs:line 43
+   at Demos.Program.Main(String[] args) in C:\Users\ilmiv\NewAIGameEngineC#\src\Demos\Program.cs:line 43

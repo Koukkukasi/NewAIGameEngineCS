@@ -1,5 +1,6 @@
 using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
+using Silk.NET.Maths;
 using System.Drawing;
 using System.Numerics;
 
@@ -21,6 +22,11 @@ public class OpenGLRenderer : IRenderer
     private Matrix4x4 _view;
     private Matrix4x4 _projection;
     private Dictionary<string, Mesh> _meshes = new();
+
+    public void OnResize(Vector2D<int> size)
+    {
+        _gl?.Viewport(0, 0, (uint)size.X, (uint)size.Y);
+    }
 
     public void Initialize()
     {
@@ -99,8 +105,8 @@ public class OpenGLRenderer : IRenderer
             4, 5, 1, 1, 0, 4  // Bottom
         };
         _testMesh = new Mesh(_gl, vertices, indices);
-        _meshes["test"] = _testMesh;
-        _meshes["cube"] = _testMesh; // Temporary fallback
+        _meshes.TryAdd("test", _testMesh); 
+        _meshes["cube"] = _testMesh; 
     }
 
     public void Clear(Vector4 color)
@@ -141,6 +147,11 @@ public class OpenGLRenderer : IRenderer
             _shader.SetUniform("uView", _view);
             _shader.SetUniform("uProjection", _projection);
             _shader.SetUniform("uColor", color);
+            
+            // Camera position needed for shading (Specular etc, or matching camera pos)
+            Matrix4x4.Invert(_view, out var invView);
+            _shader.SetUniform("uViewPos", invView.Translation);
+            _shader.SetUniform("uLightDir", new Vector3(0.5f, 1.0f, 0.3f)); // Match the shader default
             
             mesh.Draw(_gl);
         }
