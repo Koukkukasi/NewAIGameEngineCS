@@ -1,0 +1,29 @@
+# Visual Studio / .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# VS Code
+.vscode/
+
+# Build artifacts
+*.pdb
+*.exe
+*.dll
+
+# Native dependencies / vcpkg
+vcpkg_installed/
+
+# Temp files
+*.log
+*.tmp
+.DS_Store
+
+# Antigravity Temp Transfer
+C:/Temp/Antigravity/
+
+# macOS files
+.DS_Store
