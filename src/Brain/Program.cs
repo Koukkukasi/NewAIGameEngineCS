@@ -1,118 +1,103 @@
-﻿using System;
-using System.Diagnostics;
-using System.IO;
+using System;
 using System.Threading.Tasks;
 
-namespace GeminiAntigravity
+namespace Brain
 {
     class Program
     {
-        // 1. Configuration
-        // FOUND: C:\Program Files\Blender Foundation\Blender 5.0\blender.exe
-        static string blenderPath = @"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe"; 
-        static string projectPath = AppDomain.CurrentDomain.BaseDirectory;
-
         static async Task Main(string[] args)
         {
-            Console.WriteLine("--- GEMINI ANTIGRAVITY ENGINE INITIALIZED ---");
-
-            // 2. The Prompt: What do we want to build?
-            string userRequest = "Create a realistic sci-fi crate with metallic texture.";
-            Console.WriteLine($"[USER]: {userRequest}");
-
-            // 3. The Brain: Ask Gemini to write the Blender Script
-            // (In a real scenario, you call the Gemini API here. We will simulate the response.)
-            Console.WriteLine("[ANTIGRAVITY]: Generating Python construction script...");
-            string blenderScript = GenerateBlenderScript(userRequest);
-
-            // 4. Save the script to disk
-            string tempDir = @"C:\Temp\Antigravity";
-            if (!Directory.Exists(tempDir)) Directory.CreateDirectory(tempDir);
-
-            string scriptPath = Path.Combine(tempDir, "construction_script.py");
-            string exportPath = Path.Combine(tempDir, "output.glb");
+            Console.WriteLine("=======================================================");
+            Console.WriteLine("    ANTIGRAVITY [BRAIN] - ARTIFICIAL INTEL ACTIVE");
+            Console.WriteLine("=======================================================");
             
-            // We inject the export command into the script so it saves automatically
-            // Note: Blender 4.0+ uses GLTF exporter.
-            blenderScript += $"\nimport bpy\nbpy.ops.export_scene.gltf(filepath=r'{exportPath}')";
-            File.WriteAllText(scriptPath, blenderScript);
-
-            // 5. The Factory: Execute Blender in Headless Mode
-            Console.WriteLine($"[ANTIGRAVITY]: Spinning up Blender Factory at {blenderPath}...");
-            RunBlender(scriptPath);
-
-            // 6. The Result
-            if (File.Exists(exportPath))
+            // 1. Connect to the Engine (The Body)
+            using var brainClient = new BrainNetworkClient();
+            
+            bool connected = false;
+            while (!connected)
             {
-                Console.WriteLine($"[SUCCESS]: Asset created at {exportPath}");
-                Console.WriteLine($"[SIZE]: {new FileInfo(exportPath).Length} bytes");
-                // TODO: Signal the Engine to load this
-            }
-            else
-            {
-                Console.WriteLine("[ERROR]: Blender failed to produce asset.glb");
-            }
-        }
-
-        static void RunBlender(string scriptPath)
-        {
-            ProcessStartInfo startInfo = new ProcessStartInfo
-            {
-                FileName = blenderPath,
-                Arguments = $"-b --python \"{scriptPath}\"", // -b means Background (No GUI)
-                RedirectStandardOutput = true,
-                RedirectStandardError = true, // Capture errors too
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            using (Process process = Process.Start(startInfo))
-            {
-                // Capture output to verify Blender is actually running
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
-                
-                process.WaitForExit();
-                
-                // Optional: Print output if failed
-                if (process.ExitCode != 0)
+                try
                 {
-                    Console.WriteLine("Blender Error Output:");
-                    Console.WriteLine(error);
+                    await brainClient.Connect("127.0.0.1", 5005);
+                    connected = true;
+                }
+                catch
+                {
+                    Console.WriteLine("[Brain] Engine not found. Retrying in 2 seconds...");
+                    await Task.Delay(2000);
                 }
             }
-        }
 
-        // This represents the Gemini API response
-        static string GenerateBlenderScript(string prompt)
-        {
-            return @"
-import bpy
+            Console.WriteLine("[Brain] Link Established. Commencing Thought Loop.");
 
-# Clear existing objects
-bpy.ops.object.select_all(action='SELECT')
-bpy.ops.object.delete()
+            Shared.MapState? cachedMap = null;
 
-# Create Suzanne (Monkey) - Unmistakable proof of loading fresh asset
-bpy.ops.mesh.primitive_monkey_add(size=2, location=(0,0,0))
-obj = bpy.context.active_object
-obj.name = 'Suzanne_Proof'
+            // 2. The Autonomous Thinking Loop
+            while (true)
+            {
+                // Perceive World State
+                var state = await brainClient.ReceiveStateAsync();
+                
+                if (state != null)
+                {
+                    // Update Cache
+                    if (state.Map != null) cachedMap = state.Map;
 
-# Add Subdivision for smoothness
-bpy.ops.object.modifier_add(type='SUBSURF')
-obj.modifiers['Subdivision'].levels = 2
+                    var me = state.Player;
+                    var cmd = new Shared.AICommand();
 
-# Create a vibrant material
-mat = bpy.data.materials.new(name='Proof_Material')
-mat.use_nodes = True
-nodes = mat.node_tree.nodes
-bsdf = nodes.get('Principled BSDF')
-if bsdf:
-    bsdf.inputs['Base Color'].default_value = (1.0, 0.5, 0.0, 1.0) # Orange
-    bsdf.inputs['Roughness'].default_value = 0.1
+                    Console.WriteLine($"[Brain] P{state.MyPlayerId} | Frame: {state.FrameCount} | Health: {me.Health} | Enemies: {state.Enemies.Count}");
+                    Console.Title = $"[BRAIN P{state.MyPlayerId}] Antigravity AI";
 
-obj.data.materials.append(mat)
-";
+                    // Find Nearest Enemy
+                    Shared.AgentState? nearestEnemy = null;
+                    float closestDist = float.MaxValue;
+
+                    foreach (var enemy in state.Enemies)
+                    {
+                        if (!enemy.IsAlive) continue;
+                        float dist = System.Numerics.Vector3.Distance(me.Position, enemy.Position);
+                        if (dist < closestDist)
+                        {
+                            closestDist = dist;
+                            nearestEnemy = enemy;
+                        }
+                    }
+
+                    if (nearestEnemy != null)
+                    {
+                        // CHASE: Move towards enemy (intelligent pathfinding)
+                        var endPos = nearestEnemy.Position;
+                        var startPos = me.Position;
+                        
+                        // Get Path around structures - O(1) OPTIMIZED ⚡
+                        var path = Pathfinding.GetPath(startPos, endPos, cachedMap);
+                        var target = path.Count > 0 ? path[0] : endPos;
+                        
+                        var direction = target - startPos;
+                        if (direction.Length() > 0)
+                        {
+                            var normalizedDir = System.Numerics.Vector3.Normalize(direction);
+                            cmd.MoveInput = new System.Numerics.Vector2(normalizedDir.X, normalizedDir.Z);
+                            cmd.LookDirection = System.Numerics.Vector3.Normalize(endPos - startPos); // Always look at enemy
+                            cmd.Shoot = closestDist < 15.0f;
+                            cmd.DebugColor = new System.Numerics.Vector3(1.0f, 0.2f, 0.2f);
+                        }
+                    }
+                    else
+                    {
+                        // IDLE: Patrol or Dance
+                        cmd.LookDirection = new System.Numerics.Vector3((float)Math.Sin(state.FrameCount * 0.1f), 0, (float)Math.Cos(state.FrameCount * 0.1f));
+                        cmd.DebugColor = new System.Numerics.Vector3(0.2f, 1.0f, 0.2f);
+                    }
+
+                    await brainClient.SendCommandAsync(cmd);
+                }
+
+                // AI "Thinking" delay
+                await Task.Delay(100); 
+            }
         }
     }
 }

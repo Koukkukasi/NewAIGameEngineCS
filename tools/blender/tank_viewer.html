@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>WW2 Tank Model Viewer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background: #1a1a2e;
+            font-family: 'Segoe UI', sans-serif;
+            color: #e0e0e0;
+            overflow: hidden;
+        }
+
+        #container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #controls {
+            position: absolute;
+            top: 16px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 6px;
+            z-index: 10;
+            flex-wrap: wrap;
+            justify-content: center;
+            max-width: 95vw;
+        }
+
+        .btn {
+            padding: 8px 14px;
+            border: 2px solid #4a9eff;
+            background: rgba(26, 26, 46, 0.9);
+            color: #8ec8ff;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            border-radius: 8px;
+            transition: all 0.2s;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .btn:hover {
+            background: #4a9eff;
+            color: #fff;
+        }
+
+        .btn.active {
+            background: #4a9eff;
+            color: #fff;
+            box-shadow: 0 0 15px rgba(74, 158, 255, 0.5);
+        }
+
+        .btn.axis {
+            border-color: #ff6644;
+        }
+
+        .btn.axis.active {
+            background: #cc4422;
+            border-color: #ff6644;
+        }
+
+        .btn.allied {
+            border-color: #44cc66;
+        }
+
+        .btn.allied.active {
+            background: #228844;
+            border-color: #44cc66;
+        }
+
+        #info {
+            position: absolute;
+            bottom: 16px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(26, 26, 46, 0.85);
+            padding: 12px 24px;
+            border-radius: 8px;
+            border: 1px solid #4a9eff33;
+            font-size: 13px;
+            text-align: center;
+        }
+
+        #title {
+            position: absolute;
+            top: 70px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 24px;
+            font-weight: 700;
+            color: #4a9eff;
+            text-shadow: 0 0 20px rgba(74, 158, 255, 0.3);
+            white-space: nowrap;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 18px;
+            color: #4a9eff;
+            display: none;
+        }
+
+        #stats {
+            position: absolute;
+            bottom: 50px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(26, 26, 46, 0.85);
+            padding: 8px 16px;
+            border-radius: 6px;
+            font-size: 11px;
+            color: #889;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="container">
+        <div id="controls">
+            <button class="btn axis active" data-tank="tiger_i">Tiger I</button>
+            <button class="btn axis" data-tank="panther">Panther</button>
+            <button class="btn axis" data-tank="panzeriv">Panzer IV</button>
+            <button class="btn axis" data-tank="panzeriii">Panzer III</button>
+            <button class="btn axis" data-tank="stugiii">StuG III</button>
+            <button class="btn allied" data-tank="churchill">Churchill</button>
+            <button class="btn allied" data-tank="t34_85">T-34/85</button>
+            <button class="btn allied" data-tank="sherman">Sherman</button>
+            <button class="btn allied" data-tank="firefly">Firefly</button>
+            <button class="btn allied" data-tank="cromwell">Cromwell</button>
+        </div>
+        <div id="title">Tiger I (Panzerkampfwagen VI)</div>
+        <div id="loading">Loading model...</div>
+        <div id="stats"></div>
+        <div id="info">🖱️ Left-drag: Rotate | Scroll: Zoom | Right-drag: Pan</div>
+    </div>
+
+    <script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+        const container = document.getElementById('container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x1a2a3a);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 500);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.5;
+        container.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 1.5;
+
+        // Lighting — warm sun for steppe battlefield
+        const keyLight = new THREE.DirectionalLight(0xffeedd, 5);
+        keyLight.position.set(50, 80, 30);
+        scene.add(keyLight);
+
+        const fillLight = new THREE.DirectionalLight(0xaaccff, 2);
+        fillLight.position.set(-40, 30, -20);
+        scene.add(fillLight);
+
+        const rimLight = new THREE.DirectionalLight(0xffffff, 2);
+        rimLight.position.set(0, 20, -60);
+        scene.add(rimLight);
+
+        scene.add(new THREE.AmbientLight(0x556644, 2));
+
+        // Ground plane (steppe)
+        const groundGeo = new THREE.PlaneGeometry(200, 200);
+        const groundMat = new THREE.MeshStandardMaterial({
+            color: 0x556633, metalness: 0.0, roughness: 0.85
+        });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.position.y = -0.1;
+        scene.add(ground);
+
+        // Grid helper
+        const grid = new THREE.GridHelper(50, 50, 0x334422, 0x223311);
+        grid.position.y = 0;
+        scene.add(grid);
+
+        const loader = new GLTFLoader();
+        let currentModelGroup = new THREE.Group();
+        scene.add(currentModelGroup);
+
+        const modelDir = '/src/Games/TankGame/Assets/Models/';
+
+        const tankNames = {
+            tiger_i: 'Tiger I (Panzerkampfwagen VI)',
+            panther: 'Panther (Panzerkampfwagen V)',
+            panzeriv: 'Panzer IV (Panzerkampfwagen IV)',
+            panzeriii: 'Panzer III (Panzerkampfwagen III)',
+            stugiii: 'StuG III (Sturmgeschütz III)',
+            churchill: 'Churchill Mk VII',
+            t34_85: 'T-34/85',
+            sherman: 'M4 Sherman',
+            firefly: 'Sherman Firefly (17-pdr)',
+            cromwell: 'Cromwell Mk IV',
+        };
+
+        const axisTanks = ['tiger_i', 'panther', 'panzeriv', 'panzeriii', 'stugiii'];
+        let turretPart = null;
+        let trackParts = [];
+
+        async function loadTank(type) {
+            document.getElementById('title').textContent = tankNames[type] || type;
+            document.getElementById('loading').style.display = 'block';
+
+            document.querySelectorAll('.btn').forEach(b => {
+                b.classList.toggle('active', b.dataset.tank === type);
+            });
+
+            // Clear previous
+            while (currentModelGroup.children.length > 0) {
+                currentModelGroup.remove(currentModelGroup.children[0]);
+            }
+            turretPart = null;
+            trackParts = [];
+
+            const parts = ['hull', 'turret', 'track'];
+            const cacheBust = `?v=${Date.now()}`; // Force fresh model load
+            let hullBounds = null;
+
+            for (const part of parts) {
+                if (part === 'turret' && type === 'stugiii') continue;
+
+                const path = `${modelDir}tank_${type}_${part}.glb${cacheBust}`;
+                try {
+                    const gltf = await new Promise((resolve, reject) => {
+                        loader.load(path, resolve, undefined, reject);
+                    });
+
+                    const obj = gltf.scene;
+                    obj.name = part;
+
+                    // USE the GLB's embedded materials (historical colors!)
+                    // Only enhance with better metalness/roughness for rendering
+                    obj.traverse(child => {
+                        if (child.isMesh && child.material) {
+                            child.material.metalness = 0.3;
+                            child.material.roughness = 0.6;
+                        }
+                    });
+
+                    if (part === 'hull') {
+                        currentModelGroup.add(obj);
+                        // Compute hull bounds for turret placement
+                        const box = new THREE.Box3().setFromObject(obj);
+                        hullBounds = box;
+                    } else if (part === 'turret') {
+                        turretPart = obj;
+                        // Place turret on top of hull
+                        const turretY = hullBounds ? hullBounds.max.y * 0.85 : 1.0;
+                        turretPart.position.y = turretY;
+                        currentModelGroup.add(obj);
+                    } else if (part === 'track') {
+                        // Compute track offset from hull width
+                        const trackX = hullBounds ? (hullBounds.max.x - hullBounds.min.x) * 0.55 : 1.2;
+                        const leftTrack = obj.clone();
+                        const rightTrack = obj.clone();
+                        leftTrack.position.x = -trackX;
+                        rightTrack.position.x = trackX;
+                        trackParts.push(leftTrack, rightTrack);
+                        currentModelGroup.add(leftTrack, rightTrack);
+                    }
+                } catch (e) {
+                    console.warn(`Part ${path} failed to load`);
+                }
+            }
+
+            document.getElementById('loading').style.display = 'none';
+
+            const box = new THREE.Box3().setFromObject(currentModelGroup);
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z);
+
+            controls.target.copy(center);
+            camera.position.set(center.x + maxDim, center.y + maxDim * 0.5, center.z + maxDim);
+            controls.update();
+
+            document.getElementById('stats').textContent = `Size: ${size.x.toFixed(1)}m × ${size.y.toFixed(1)}m × ${size.z.toFixed(1)}m | Parts: ${currentModelGroup.children.length}`;
+        }
+
+        document.querySelectorAll('.btn').forEach(btn => {
+            btn.addEventListener('click', () => loadTank(btn.dataset.tank));
+        });
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = Date.now() * 0.002;
+
+            if (turretPart) {
+                turretPart.rotation.y = Math.sin(time * 0.5) * 0.5;
+            }
+
+            trackParts.forEach((t, i) => {
+                t.position.y = Math.sin(time * 5 + i) * 0.02; // Fast pulse to show movement
+            });
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        loadTank('tiger_i');
+    </script>
+</body>
+
+</html>

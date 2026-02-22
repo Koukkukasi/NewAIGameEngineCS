@@ -1,18 +1,67 @@
   Determining projects to restore...
   All projects are up-to-date for restore.
   Shared -> C:\Users\ilmiv\NewAIGameEngineC#\src\Shared\bin\Debug\net10.0\Shared.dll
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(78,13): warning CS0219: The variable 'resetGame' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-  Engine -> C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\bin\Debug\net10.0\Engine.dll
-  Game -> C:\Users\ilmiv\NewAIGameEngineC#\src\Game\bin\Debug\net10.0\Game.dll
+  Brain -> C:\Users\ilmiv\NewAIGameEngineC#\src\Brain\bin\Debug\net10.0\Brain.dll
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(24,16): warning CS8618: Non-nullable field '_listener' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_pickupSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_progressionSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_lootSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_doorSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_pressurePlateSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_playerSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(71,42): warning CS8602: Dereference of a possibly null reference. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(89,37): warning CS8602: Dereference of a possibly null reference. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(104,49): warning CS8601: Possible null reference assignment. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\NetworkManager.cs(189,34): warning CS0168: The variable 'ex' is declared but never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\AudioService.cs(20,12): warning CS8618: Non-nullable field '_alc' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(740,114): warning CS8629: Nullable value type may be null. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(745,114): warning CS8629: Nullable value type may be null. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(406,23): error CS0128: A local variable or function named 'margin' is already defined in this scope [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(1269,17): warning CS8602: Dereference of a possibly null reference. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(406,23): warning CS0219: The variable 'margin' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(78,45): warning CS0169: The field 'GameEngine._playerSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(44,43): warning CS0169: The field 'GameEngine._lootSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(42,45): warning CS0169: The field 'GameEngine._pickupSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(46,52): warning CS0169: The field 'GameEngine._pressurePlateSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(43,50): warning CS0169: The field 'GameEngine._progressionSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(29,17): warning CS0169: The field 'GameLogicSystem._score' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(45,43): warning CS0169: The field 'GameEngine._doorSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(104,19): warning CS0414: The field 'GameEngine._cameraSpeed' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\NetworkManager.cs(26,24): warning CS0414: The field 'NetworkManager._nextClientId' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(45,19): warning CS0414: The field 'GameLogicSystem._winDisplayTimer' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Rendering\Shader.cs(9,17): warning CS0414: The field 'Shader._logCounter' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
 
-Build succeeded.
+Build FAILED.
 
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(35,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(78,13): warning CS0219: The variable 'resetGame' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-    3 Warning(s)
-    0 Error(s)
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(24,16): warning CS8618: Non-nullable field '_listener' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_pickupSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_progressionSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_lootSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_doorSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_pressurePlateSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(106,12): warning CS8618: Non-nullable field '_playerSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(71,42): warning CS8602: Dereference of a possibly null reference. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(89,37): warning CS8602: Dereference of a possibly null reference. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\TrainingServer.cs(104,49): warning CS8601: Possible null reference assignment. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\NetworkManager.cs(189,34): warning CS0168: The variable 'ex' is declared but never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\AudioService.cs(20,12): warning CS8618: Non-nullable field '_alc' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(740,114): warning CS8629: Nullable value type may be null. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(745,114): warning CS8629: Nullable value type may be null. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(1269,17): warning CS8602: Dereference of a possibly null reference. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(406,23): warning CS0219: The variable 'margin' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(78,45): warning CS0169: The field 'GameEngine._playerSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(44,43): warning CS0169: The field 'GameEngine._lootSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(42,45): warning CS0169: The field 'GameEngine._pickupSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(46,52): warning CS0169: The field 'GameEngine._pressurePlateSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(43,50): warning CS0169: The field 'GameEngine._progressionSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(29,17): warning CS0169: The field 'GameLogicSystem._score' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(45,43): warning CS0169: The field 'GameEngine._doorSystem' is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(104,19): warning CS0414: The field 'GameEngine._cameraSpeed' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Networking\NetworkManager.cs(26,24): warning CS0414: The field 'NetworkManager._nextClientId' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(45,19): warning CS0414: The field 'GameLogicSystem._winDisplayTimer' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Rendering\Shader.cs(9,17): warning CS0414: The field 'Shader._logCounter' is assigned but its value is never used [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\ECS\Systems\GameLogicSystem.cs(406,23): error CS0128: A local variable or function named 'margin' is already defined in this scope [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+    27 Warning(s)
+    1 Error(s)
 
-Time Elapsed 00:00:00.99
+Time Elapsed 00:00:01.72

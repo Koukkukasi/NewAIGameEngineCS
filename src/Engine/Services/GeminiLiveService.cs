@@ -1,101 +1,103 @@
-using System.Diagnostics;
-using System.Numerics;
+using System.Collections.Concurrent;
 using Arch.Core;
 using Shared.Components;
+using Engine.Physics;
+using System.Numerics;
+using Engine.Rendering;
 
 namespace Engine.Services;
 
 public class GeminiLiveService
 {
     private readonly World _world;
-    private readonly string _pythonScriptPath; 
-    private readonly string _outputModelPath; 
+    private readonly AntigravityFactory _factory;
 
-    // A queue to store tasks for the Main Thread (Game Loop)
-    public static Queue<Action> MainThreadActions = new Queue<Action>();
+    public static ConcurrentQueue<Action> MainThreadActions = new ConcurrentQueue<Action>();
 
     public GeminiLiveService(World world)
     {
         _world = world;
-        
-        string baseDir = Directory.GetCurrentDirectory();
-        // Check if Antigravity folder exists, if not use C:\Temp\Antigravity
-        string antigravityDir = Path.Combine(baseDir, "Antigravity");
-        if (!Directory.Exists(antigravityDir))
-        {
-            antigravityDir = @"C:\Temp\Antigravity";
-        }
-
-        _pythonScriptPath = Path.Combine(antigravityDir, "generate_asset.py");
-        _outputModelPath = Path.Combine(antigravityDir, "live_asset.glb");
+        _factory = new AntigravityFactory();
     }
 
     public void GenerateFromPrompt(string prompt)
     {
-        Console.WriteLine($"[Gemini Live] Sending prompt to Brain: '{prompt}'...");
+        Console.WriteLine($"[Gemini Live] Sending AI Order: '{prompt}'...");
 
-        Task.Run(() =>
+        Task.Run(async () =>
         {
             try
             {
-                RunPythonGenerator(prompt);
+                // Bridge to the Blender-based Factory
+                var intent = new Engine.Core.AntigravityCore.BrainIntent 
+                { 
+                    Action = "CREATE_OBJECT",
+                    Parameters = new Dictionary<string, string> { { "Description", prompt } }
+                };
+
+                string? path = await _factory.ManufactureAssetAsync(intent);
                 
-                // Once Python is done, tell the Main Thread to spawn the object
-                ScheduleSpawn();
+                if (path != null)
+                {
+                    ScheduleSpawn(path);
+                }
             }
             catch (Exception e)
             {
-                Console.WriteLine($"[Gemini Live] Error: {e.Message}");
+                Console.WriteLine($"[Gemini Live] Factory Error: {e.Message}");
             }
         });
     }
 
-    private void RunPythonGenerator(string prompt)
-    {
-        if (!File.Exists(_pythonScriptPath))
-        {
-            Console.WriteLine($"[Gemini Live] Error: Script not found at {_pythonScriptPath}");
-            return;
-        }
-
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = "python", 
-            Arguments = $"\"{_pythonScriptPath}\" --prompt \"{prompt}\" --output \"{_outputModelPath}\"",
-            RedirectStandardOutput = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-
-        using var process = Process.Start(startInfo);
-        using var reader = process.StandardOutput;
-        string result = reader.ReadToEnd();
-        process.WaitForExit();
-        
-        Console.WriteLine($"[Gemini Live] Brain Response: {result}");
-    }
-
-    private void ScheduleSpawn()
+    private void ScheduleSpawn(string path)
     {
         MainThreadActions.Enqueue(() =>
         {
-            SpawnGeneratedEntity();
+            SpawnGeneratedEntity(path);
         });
     }
 
-    private void SpawnGeneratedEntity()
+    private void SpawnGeneratedEntity(string path)
     {
-        Console.WriteLine("[Gemini Live] Spawning Asset into Physics World!");
-        
-        var randomX = new Random().Next(-5, 5);
-        var randomZ = new Random().Next(-5, 5);
-        var dropPos = new Vector3(randomX, 15, randomZ); 
+        try
+        {
+            Console.WriteLine($"[Gemini Live] Deploying: {Path.GetFileName(path)}");
+            
+            // Queue the mesh for loading on the Render thread
+            if (GameEngine.Instance?.Renderer is OpenGLRenderer glRenderer)
+            {
+                // The factory returns the full path, which we use as both Id and Source
+                glRenderer.QueueReload(path, path);
+            }
+            
+            float centerX = (GameEngine.Instance?.Renderer?.WindowSize.X ?? 100) / 2f; // Fallback or use MapCreator center
+            float mapCenterX = Engine.Services.MapCreator.Width * Engine.Services.MapCreator.TileSize / 2f;
+            float mapCenterZ = Engine.Services.MapCreator.Height * Engine.Services.MapCreator.TileSize / 2f;
 
-        _world.Create(
-            new Transform { Position = dropPos, Scale = Vector3.One },
-            new RigidBody { IsCreated = false, Type = BodyType.Dynamic, Mass = 1.0f },
-            new Collider { Type = ColliderType.Box, Size = Vector3.One }, // Fallback collider
-            new ModelComponent { ModelPath = _outputModelPath } 
-        );
+            var randomX = (float)(Random.Shared.NextDouble() - 0.5) * 40f;
+            var randomZ = (float)(Random.Shared.NextDouble() - 0.5) * 40f;
+            var spawnPos = new Vector3(mapCenterX + randomX, 20, mapCenterZ + randomZ); // Drop from sky at center
+
+            // SMARTER COLLIDER: Match the Factory's Logic
+            Vector3 colliderSize = Vector3.One;
+            string name = Path.GetFileName(path).ToLower();
+            
+            if (name.Contains("spire")) colliderSize = new Vector3(2, 10, 2);
+            else if (name.Contains("generator") || name.Contains("node")) colliderSize = new Vector3(4, 2, 4);
+            else colliderSize = new Vector3(2, 2, 2);
+
+            _world.Create(
+                new Transform(spawnPos) { Scale = Vector3.Zero }, 
+                new RigidBody(BodyType.Dynamic, 10.0f),
+                new Collider(ColliderType.Box, colliderSize), 
+                new MeshRenderer(path, "default") { Color = new Vector4(1, 1, 1, 1) }, 
+                new Construction(Vector3.One, 0.4f) 
+            );
+            Console.WriteLine("[Gemini Live] Entity successfully created in World.");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Gemini Live] CRITICAL ERROR during SpawnGeneratedEntity: {ex.Message}\n{ex.StackTrace}");
+        }
     }
 }

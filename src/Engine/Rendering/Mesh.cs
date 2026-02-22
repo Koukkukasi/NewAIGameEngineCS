@@ -1,70 +1,96 @@
-using System.Numerics;
 using Silk.NET.OpenGL;
+using System;
 using System.Runtime.InteropServices;
+using System.Numerics;
 
 namespace Engine.Rendering;
 
 public class Mesh : IDisposable
 {
-    public VertexArrayObject<Vertex, uint> VAO { get; private set; }
-    public BufferObject<Vertex> VBO { get; private set; }
-    public BufferObject<uint> EBO { get; private set; }
-    public int IndexCount { get; private set; }
+    private GL _gl;
+    private uint _vao;
+    private uint _vbo;
+    private uint _ebo;
+    private int _indexCount; // Store the correct index count
+    public int IndexCount => _indexCount;
 
     public Mesh(GL gl, Vertex[] vertices, uint[] indices)
     {
-        IndexCount = indices.Length;
+        _gl = gl;
+        _indexCount = indices.Length; // CRITICAL: Remember how many connections we have
 
-        VBO = new BufferObject<Vertex>(gl, vertices, BufferTargetARB.ArrayBuffer);
-        EBO = new BufferObject<uint>(gl, indices, BufferTargetARB.ElementArrayBuffer);
-        VAO = new VertexArrayObject<Vertex, uint>(gl, VBO, EBO);
+        _vao = _gl.GenVertexArray();
+        _gl.BindVertexArray(_vao);
 
-        // Layout: 0=Pos, 1=Normal, 2=UV
+        _vbo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ArrayBuffer, _vbo);
+        
+        unsafe
+        {
+            fixed (Vertex* buf = vertices)
+            {
+                _gl.BufferData(BufferTargetARB.ArrayBuffer, (nuint)(vertices.Length * sizeof(Vertex)), buf, BufferUsageARB.StaticDraw);
+            }
+        }
+
+        _ebo = _gl.GenBuffer();
+        _gl.BindBuffer(BufferTargetARB.ElementArrayBuffer, _ebo);
+        
+        unsafe
+        {
+            fixed (uint* buf = indices)
+            {
+                _gl.BufferData(BufferTargetARB.ElementArrayBuffer, (nuint)(indices.Length * sizeof(uint)), buf, BufferUsageARB.StaticDraw);
+            }
+        }
+
+        // Vertex Attributes (Position, Normal, TexCoord, Color)
         unsafe 
         {
-            // Vertex Size in Bytes
             uint stride = (uint)sizeof(Vertex);
+            
+            // 1. Position
+            _gl.EnableVertexAttribArray(0);
+            _gl.VertexAttribPointer(0, 3, VertexAttribPointerType.Float, false, stride, (void*)0);
 
-            // Position (vec3) -> Offset 0
-            VAO.VertexAttributePointer(0, 3, VertexAttribPointerType.Float, stride, 0);
+            // 2. Normal
+            _gl.EnableVertexAttribArray(1);
+            _gl.VertexAttribPointer(1, 3, VertexAttribPointerType.Float, false, stride, (void*)(3 * sizeof(float)));
+
+            // 3. TexCoord
+            _gl.EnableVertexAttribArray(2);
+            _gl.VertexAttribPointer(2, 2, VertexAttribPointerType.Float, false, stride, (void*)(6 * sizeof(float)));
+
+            // 4. Vertex Color (from GLB material)
+            _gl.EnableVertexAttribArray(3);
+            _gl.VertexAttribPointer(3, 4, VertexAttribPointerType.Float, false, stride, (void*)(8 * sizeof(float)));
             
-            // Normal (vec3) -> Offset 12 (3 floats * 4 bytes)
-            VAO.VertexAttributePointer(1, 3, VertexAttribPointerType.Float, stride, 12);
-            
-            // TexCoord (vec2) -> Offset 24 (6 floats * 4 bytes)
-            VAO.VertexAttributePointer(2, 2, VertexAttribPointerType.Float, stride, 24);
+            // 5. Tangent (for normal mapping TBN matrix)
+            _gl.EnableVertexAttribArray(4);
+            _gl.VertexAttribPointer(4, 3, VertexAttribPointerType.Float, false, stride, (void*)(12 * sizeof(float)));
         }
+
+        _gl.BindVertexArray(0);
     }
 
     public void Draw(GL gl)
     {
-        VAO.Bind();
+        gl.BindVertexArray(_vao);
+        
+        // THE FIX: Use _indexCount (e.g. 6 or 36) instead of Vertices.Length (4 or 8)
         unsafe
         {
-            gl.DrawElements(PrimitiveType.Triangles, (uint)IndexCount, DrawElementsType.UnsignedInt, (void*)0);
+            gl.DrawElements(PrimitiveType.Triangles, (uint)_indexCount, DrawElementsType.UnsignedInt, null);
         }
+        
+        gl.BindVertexArray(0);
     }
 
     public void Dispose()
     {
-        VAO.Dispose();
-        VBO.Dispose();
-        EBO.Dispose();
+        _gl.DeleteBuffer(_vbo);
+        _gl.DeleteBuffer(_ebo);
+        _gl.DeleteVertexArray(_vao);
     }
 }
 
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Vertex
-{
-    public float PX, PY, PZ;
-    public float NX, NY, NZ;
-    public float U, V;
-    
-    // Auto-generate constructor helpers if needed, or just set manually.
-    public Vertex(Vector3 pos, Vector3 norm, Vector2 uv)
-    {
-        PX = pos.X; PY = pos.Y; PZ = pos.Z;
-        NX = norm.X; NY = norm.Y; NZ = norm.Z;
-        U = uv.X; V = uv.Y;
-    }
-}

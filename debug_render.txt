@@ -1,4 +1,0 @@
-Starting Gemini Engine Demos...
-OpenGL Initialized: 3.3.0 Core Profile Context 24.10.02.240502
-Renderer: AMD Radeon(TM) 610M
-Demos Engine Loaded!

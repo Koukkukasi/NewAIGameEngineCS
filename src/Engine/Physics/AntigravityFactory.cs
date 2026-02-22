@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Engine.Core; // For BrainIntent
+using System.Text;
 
 namespace Engine.Physics;
 
@@ -6,51 +8,66 @@ public class AntigravityFactory
 {
     private readonly string _blenderPath = @"C:\Program Files\Blender Foundation\Blender 5.0\blender.exe";
     private readonly string _tempDir = @"C:\Temp\Antigravity";
+    private static readonly System.Threading.SemaphoreSlim _semaphore = new(1, 1); // Only one Blender at a time
 
     public AntigravityFactory()
     {
         if (!Directory.Exists(_tempDir)) Directory.CreateDirectory(_tempDir);
     }
 
-    public async Task<string?> GenerateAssetAsync(string prompt)
+    public async Task<string?> ManufactureAssetAsync(AntigravityCore.BrainIntent intent)
     {
-        Console.WriteLine($"\n[Brain] INTENT DETECTED: CREATE_OBJECT");
-        Console.WriteLine($"[Brain] Parameters: \"{prompt}\"");
-        Console.WriteLine($"[Brain] Dispatching Order to Factory (BlenderInstance_01)...");
+        Console.WriteLine($"[Factory] START ManufactureAssetAsync for {intent.Action}");
+        if (intent.Action != "CREATE_OBJECT") return null;
 
-        // 1. Generate Python Script (Simulating Gemini API/Brain thinking)
-        string script = GenerateBlenderScript(prompt);
+        // 1. Generate Absolute Unique Paths (GUID for safety)
+        string uniqueId = Guid.NewGuid().ToString("N");
+        string scriptPath = Path.Combine(_tempDir, $"construction_{uniqueId}.py");
+        string exportPath = Path.Combine(_tempDir, $"output_{uniqueId}.glb");
+
+        // 2. Build Blender Script
+        string script = GenerateBlenderScript(intent.Parameters);
+        script += $"\nimport bpy\nbpy.ops.export_scene.gltf(filepath=r'{exportPath}', export_format='GLB', export_yup=True)\nbpy.ops.wm.quit_blender()";
         
-        string scriptPath = Path.Combine(_tempDir, "live_construction.py");
-        string exportPath = Path.Combine(_tempDir, "live_output.glb");
-
-        // Inject export logic
-        script += $"\nimport bpy\nbpy.ops.export_scene.gltf(filepath=r'{exportPath}')";
         await File.WriteAllTextAsync(scriptPath, script);
 
-        // 2. Run Blender Headless
-        Console.WriteLine("[Factory] Initializing Headless Workspace...");
-        Console.WriteLine("[Factory] Running Procedural Generation Script...");
-        bool success = await RunBlenderAsync(scriptPath);
-
-        if (success && File.Exists(exportPath))
+        // 3. Run Blender (Thread Safe)
+        await _semaphore.WaitAsync();
+        try
         {
-            Console.WriteLine($"[Factory] Exporting 'live_output.glb'... Done.");
-            Console.WriteLine($"[Antigravity] Asset Solidified and Delivered to Engine.\n");
-            return exportPath;
+            Console.WriteLine($"[Factory] Dispatching CNC Drone: {Path.GetFileName(exportPath)}");
+            bool success = await ExecuteBlenderProcess(scriptPath);
+
+            if (success && File.Exists(exportPath))
+            {
+                Console.WriteLine($"[Factory] SUCCESS: Asset created at {exportPath}");
+                return exportPath;
+            }
+            else
+            {
+                Console.WriteLine($"[Factory] FAILURE: Asset not created or Blender failed (Success={success})");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Factory] EXCEPTION in ManufactureAssetAsync: {ex.Message}");
+        }
+        finally
+        {
+            Console.WriteLine("[Factory] Releasing semaphore...");
+            _semaphore.Release();
         }
 
         return null;
     }
 
-    private async Task<bool> RunBlenderAsync(string scriptPath)
+    private async Task<bool> ExecuteBlenderProcess(string scriptPath)
     {
         ProcessStartInfo startInfo = new ProcessStartInfo
         {
             FileName = _blenderPath,
-            Arguments = $"-b --python \"{scriptPath}\"",
+            Arguments = $"-b --python \"{scriptPath}\"", // Headless for stability in startup loops
             RedirectStandardOutput = true,
-            RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true
         };
@@ -59,75 +76,51 @@ public class AntigravityFactory
         {
             using var process = Process.Start(startInfo);
             if (process == null) return false;
-
             await process.WaitForExitAsync();
             return process.ExitCode == 0;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[AntigravityFactory] Blender Execution Failed: {ex.Message}");
+            Console.WriteLine($"[Factory] Drone Crash: {ex.Message}");
             return false;
         }
     }
 
-    private string GenerateBlenderScript(string prompt)
+    private string GenerateBlenderScript(Dictionary<string, string> parameters)
     {
-        string p = prompt.ToLower();
-        
-        // Initial Cleanup
-        string script = @"
-import bpy
-bpy.ops.object.select_all(action='SELECT')
-bpy.ops.object.delete()
-";
+        StringBuilder sb = new StringBuilder();
+        sb.AppendLine("import bpy");
+        sb.AppendLine("bpy.ops.object.select_all(action='SELECT')");
+        sb.AppendLine("bpy.ops.object.delete()");
 
-        // Logic for "Hexagonal Pillar"
-        if (p.Contains("hex") || p.Contains("pillar"))
+        string desc = parameters.GetValueOrDefault("Description", "Industrial Structure").ToLower();
+        
+        // Simple shape generation based on prompt keywords
+        if (desc.Contains("spire") || desc.Contains("tall"))
         {
-            int sides = p.Contains("hex") ? 6 : 4;
-            float height = p.Contains("tall") ? 6.0f : 2.0f;
-            
-            script += $@"
-bpy.ops.mesh.primitive_cylinder_add(vertices={sides}, radius=1, depth={height})
-obj = bpy.context.active_object
-obj.name = 'LiveAsset'
-";
+            sb.AppendLine("bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=1, depth=10)");
         }
-        else if (p.Contains("spike") || p.Contains("sharp"))
+        else if (desc.Contains("generator") || desc.Contains("node"))
         {
-            script += @"
-bpy.ops.mesh.primitive_cone_add(vertices=4, radius1=1, height=4)
-obj = bpy.context.active_object
-obj.name = 'LiveAsset'
-";
+            sb.AppendLine("bpy.ops.mesh.primitive_cube_add(size=4)");
+            sb.AppendLine("bpy.context.object.scale = (1, 1, 0.5)");
         }
         else
         {
-            script += @"
-bpy.ops.mesh.primitive_uv_sphere_add(radius=1.5)
-obj = bpy.context.active_object
-obj.name = 'LiveAsset'
-";
+            sb.AppendLine("bpy.ops.mesh.primitive_cube_add(size=2)");
         }
 
-        // Handle Color (Simulating Material Baking for visualization)
-        if (p.Contains("red"))
-        {
-            script += @"
-mat = bpy.data.materials.new(name='AI_Material')
-mat.diffuse_color = (1, 0, 0, 1)
-obj.data.materials.append(mat)
-";
-        }
-        else if (p.Contains("blue"))
-        {
-            script += @"
-mat = bpy.data.materials.new(name='AI_Material')
-mat.diffuse_color = (0, 0, 1, 1)
-obj.data.materials.append(mat)
-";
-        }
-
-        return script;
+        // Color
+        sb.AppendLine("mat = bpy.data.materials.new(name='AI_Material')");
+        sb.AppendLine("bpy.context.object.data.materials.append(mat)");
+        sb.AppendLine("mat.use_nodes = True");
+        var rgb = "0.5, 0.5, 0.6, 1";
+        if (desc.Contains("red")) rgb = "0.8, 0.1, 0.1, 1";
+        if (desc.Contains("blue")) rgb = "0.1, 0.1, 0.8, 1";
+        if (desc.Contains("gold")) rgb = "0.8, 0.7, 0.1, 1";
+        
+        sb.AppendLine($"mat.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = ({rgb})");
+        
+        return sb.ToString();
     }
 }

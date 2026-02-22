@@ -1,0 +1,1019 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🗺️ Tank Battle Map Editor</title>
+    <style>
+        :root {
+            --bg-primary: #0d1117;
+            --bg-secondary: #161b22;
+            --bg-tertiary: #21262d;
+            --border: #30363d;
+            --text-primary: #e6edf3;
+            --text-secondary: #8b949e;
+            --accent: #58a6ff;
+            --accent-hover: #79c0ff;
+            --danger: #f85149;
+            --success: #3fb950;
+            --warning: #d29922;
+            --axis-red: #ff6b6b;
+            --allied-blue: #4dabf7;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            display: flex;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* LEFT PANEL — Tools */
+        #toolbar {
+            width: 260px;
+            background: var(--bg-secondary);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+        }
+
+        #toolbar h2 {
+            padding: 16px 16px 8px;
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--accent);
+            border-bottom: 1px solid var(--border);
+        }
+
+        .tool-section {
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .tool-section h3 {
+            font-size: 12px;
+            color: var(--text-secondary);
+            margin-bottom: 6px;
+            text-transform: uppercase;
+        }
+
+        .tool-btn {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            padding: 8px 12px;
+            margin: 2px 0;
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border);
+            color: var(--text-primary);
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 13px;
+            transition: all 0.15s;
+        }
+
+        .tool-btn:hover {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent);
+        }
+
+        .tool-btn.active {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent-hover);
+            box-shadow: 0 0 8px rgba(88, 166, 255, 0.3);
+        }
+
+        .tool-btn .icon {
+            font-size: 18px;
+            width: 24px;
+            text-align: center;
+        }
+
+        /* Entity palette items */
+        .entity-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 10px;
+            margin: 2px 0;
+            background: var(--bg-primary);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            cursor: grab;
+            font-size: 12px;
+            transition: all 0.15s;
+        }
+
+        .entity-item:hover {
+            border-color: var(--accent);
+        }
+
+        .entity-item.selected {
+            border-color: var(--accent);
+            background: rgba(88, 166, 255, 0.1);
+        }
+
+        .entity-item .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+        }
+
+        /* CENTER — Canvas */
+        #canvas-container {
+            flex: 1;
+            position: relative;
+            overflow: hidden;
+            background: #0a0e13;
+        }
+
+        canvas {
+            display: block;
+            cursor: crosshair;
+        }
+
+        /* RIGHT PANEL — Properties */
+        #properties {
+            width: 280px;
+            background: var(--bg-secondary);
+            border-left: 1px solid var(--border);
+            overflow-y: auto;
+        }
+
+        #properties h2 {
+            padding: 16px 16px 8px;
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--accent);
+            border-bottom: 1px solid var(--border);
+        }
+
+        .prop-group {
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .prop-group label {
+            display: block;
+            font-size: 11px;
+            color: var(--text-secondary);
+            margin-bottom: 3px;
+            text-transform: uppercase;
+        }
+
+        .prop-group input,
+        .prop-group select {
+            width: 100%;
+            padding: 6px 8px;
+            margin-bottom: 6px;
+            background: var(--bg-primary);
+            border: 1px solid var(--border);
+            color: var(--text-primary);
+            border-radius: 4px;
+            font-size: 13px;
+        }
+
+        .prop-group input:focus,
+        .prop-group select:focus {
+            border-color: var(--accent);
+            outline: none;
+        }
+
+        .prop-row {
+            display: flex;
+            gap: 6px;
+        }
+
+        .prop-row>div {
+            flex: 1;
+        }
+
+        /* BOTTOM BAR */
+        #statusbar {
+            position: fixed;
+            bottom: 0;
+            left: 260px;
+            right: 280px;
+            height: 28px;
+            background: var(--bg-tertiary);
+            border-top: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            padding: 0 12px;
+            font-size: 11px;
+            color: var(--text-secondary);
+            gap: 16px;
+            z-index: 10;
+        }
+
+        /* Top action bar */
+        #topbar {
+            position: fixed;
+            top: 0;
+            left: 260px;
+            right: 280px;
+            height: 40px;
+            background: var(--bg-secondary);
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            padding: 0 12px;
+            gap: 8px;
+            z-index: 10;
+        }
+
+        .topbar-btn {
+            padding: 5px 14px;
+            background: var(--bg-tertiary);
+            border: 1px solid var(--border);
+            color: var(--text-primary);
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: all 0.15s;
+        }
+
+        .topbar-btn:hover {
+            background: var(--accent);
+            color: #fff;
+        }
+
+        .topbar-btn.primary {
+            background: var(--accent);
+            border-color: var(--accent);
+        }
+
+        .topbar-btn.primary:hover {
+            background: var(--accent-hover);
+        }
+
+        .topbar-btn.danger {
+            border-color: var(--danger);
+            color: var(--danger);
+        }
+
+        .topbar-btn.danger:hover {
+            background: var(--danger);
+            color: #fff;
+        }
+
+        .topbar-spacer {
+            flex: 1;
+        }
+
+        #scene-name {
+            background: transparent;
+            border: none;
+            color: var(--text-primary);
+            font-size: 14px;
+            font-weight: 600;
+            width: 200px;
+        }
+
+        #scene-name:focus {
+            outline: none;
+            border-bottom: 1px solid var(--accent);
+        }
+
+        /* Entity list */
+        #entity-list {
+            max-height: 300px;
+            overflow-y: auto;
+        }
+
+        .elist-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 10px;
+            font-size: 12px;
+            cursor: pointer;
+            border-bottom: 1px solid var(--bg-primary);
+        }
+
+        .elist-item:hover {
+            background: var(--bg-tertiary);
+        }
+
+        .elist-item.selected {
+            background: rgba(88, 166, 255, 0.15);
+            border-left: 2px solid var(--accent);
+        }
+
+        .elist-item .del-btn {
+            margin-left: auto;
+            background: none;
+            border: none;
+            color: var(--danger);
+            cursor: pointer;
+            font-size: 14px;
+            opacity: 0.5;
+        }
+
+        .elist-item .del-btn:hover {
+            opacity: 1;
+        }
+    </style>
+</head>
+
+<body>
+
+    <!-- LEFT: Tools & Entity Palette -->
+    <div id="toolbar">
+        <h2>🗺️ Map Editor</h2>
+
+        <div class="tool-section">
+            <h3>Tools</h3>
+            <button class="tool-btn active" onclick="setTool('select')" id="tool-select">
+                <span class="icon">⬚</span> Select / Move
+            </button>
+            <button class="tool-btn" onclick="setTool('place')" id="tool-place">
+                <span class="icon">📌</span> Place Entity
+            </button>
+            <button class="tool-btn" onclick="setTool('terrain')" id="tool-terrain">
+                <span class="icon">⛰️</span> Terrain Brush
+            </button>
+        </div>
+
+        <div class="tool-section">
+            <h3>Axis Units 🔴</h3>
+            <div class="entity-item" onclick="selectEntity(this,'tank','TigerI','Axis')" data-type="tank"
+                data-sub="TigerI" data-faction="Axis">
+                <span class="dot" style="background:var(--axis-red)"></span> Tiger I
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'tank','Panther','Axis')" data-type="tank"
+                data-sub="Panther" data-faction="Axis">
+                <span class="dot" style="background:var(--axis-red)"></span> Panther
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'tank','PanzerIV','Axis')" data-type="tank"
+                data-sub="PanzerIV" data-faction="Axis">
+                <span class="dot" style="background:var(--axis-red)"></span> Panzer IV
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'tank','StuGIII','Axis')" data-type="tank"
+                data-sub="StuGIII" data-faction="Axis">
+                <span class="dot" style="background:var(--axis-red)"></span> StuG III
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'atgun','88mm','Axis')" data-type="atgun"
+                data-sub="88mm" data-faction="Axis">
+                <span class="dot" style="background:#ff9f43"></span> 88mm AT Gun
+            </div>
+        </div>
+
+        <div class="tool-section">
+            <h3>Allied Units 🔵</h3>
+            <div class="entity-item" onclick="selectEntity(this,'tank','Churchill','Allies')" data-type="tank"
+                data-sub="Churchill" data-faction="Allies">
+                <span class="dot" style="background:var(--allied-blue)"></span> Churchill
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'tank','T34_85','Allies')" data-type="tank"
+                data-sub="T34_85" data-faction="Allies">
+                <span class="dot" style="background:var(--allied-blue)"></span> T-34/85
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'tank','Sherman','Allies')" data-type="tank"
+                data-sub="Sherman" data-faction="Allies">
+                <span class="dot" style="background:var(--allied-blue)"></span> Sherman
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'tank','Firefly','Allies')" data-type="tank"
+                data-sub="Firefly" data-faction="Allies">
+                <span class="dot" style="background:var(--allied-blue)"></span> Firefly
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'atgun','17pdr','Allies')" data-type="atgun"
+                data-sub="17pdr" data-faction="Allies">
+                <span class="dot" style="background:#74b9ff"></span> 17-pdr AT Gun
+            </div>
+        </div>
+
+        <div class="tool-section">
+            <h3>Environment 🌿</h3>
+            <div class="entity-item" onclick="selectEntity(this,'prop','tree_oak')" data-type="prop"
+                data-sub="tree_oak">
+                <span class="dot" style="background:#2ecc71"></span> Oak Tree
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'prop','tree_pine')" data-type="prop"
+                data-sub="tree_pine">
+                <span class="dot" style="background:#27ae60"></span> Pine Tree
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'prop','boulder')" data-type="prop" data-sub="boulder">
+                <span class="dot" style="background:#95a5a6"></span> Boulder
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'prop','hedgerow')" data-type="prop"
+                data-sub="hedgerow">
+                <span class="dot" style="background:#1e8449"></span> Hedgerow
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'prop','wreck')" data-type="prop" data-sub="wreck">
+                <span class="dot" style="background:#7f8c8d"></span> Tank Wreck
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'hill','gentle')" data-type="hill" data-sub="gentle">
+                <span class="dot" style="background:#8d6e63"></span> Hill
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'building','village')" data-type="building"
+                data-sub="village">
+                <span class="dot" style="background:#e67e22"></span> Village House
+            </div>
+        </div>
+
+        <div class="tool-section">
+            <h3>Markers</h3>
+            <div class="entity-item" onclick="selectEntity(this,'spawn','axis_spawn')" data-type="spawn"
+                data-sub="axis_spawn">
+                <span class="dot" style="background:var(--axis-red);border:2px solid #fff"></span> Axis Spawn
+            </div>
+            <div class="entity-item" onclick="selectEntity(this,'spawn','allied_spawn')" data-type="spawn"
+                data-sub="allied_spawn">
+                <span class="dot" style="background:var(--allied-blue);border:2px solid #fff"></span> Allied Spawn
+            </div>
+        </div>
+    </div>
+
+    <!-- TOP BAR -->
+    <div id="topbar">
+        <input type="text" id="scene-name" value="Prokhorovka" placeholder="Scene Name">
+        <div class="topbar-spacer"></div>
+        <button class="topbar-btn" onclick="loadScene()">📂 Load</button>
+        <button class="topbar-btn primary" onclick="exportScene()">💾 Export JSON</button>
+        <button class="topbar-btn danger" onclick="clearAll()">🗑️ Clear</button>
+    </div>
+
+    <!-- CENTER: Canvas -->
+    <div id="canvas-container">
+        <canvas id="map-canvas"></canvas>
+    </div>
+
+    <!-- BOTTOM STATUS -->
+    <div id="statusbar">
+        <span id="status-pos">X: 0 Z: 0</span>
+        <span id="status-entities">Entities: 0</span>
+        <span id="status-zoom">Zoom: 100%</span>
+        <span id="status-tool">Tool: Select</span>
+    </div>
+
+    <!-- RIGHT: Properties -->
+    <div id="properties">
+        <h2>Properties</h2>
+        <div id="entity-props" style="display:none">
+            <div class="prop-group">
+                <label>Name</label>
+                <input type="text" id="prop-name" onchange="updateSelectedProp()">
+            </div>
+            <div class="prop-group">
+                <label>Position</label>
+                <div class="prop-row">
+                    <div><label>X</label><input type="number" id="prop-x" step="10" onchange="updateSelectedProp()">
+                    </div>
+                    <div><label>Z</label><input type="number" id="prop-z" step="10" onchange="updateSelectedProp()">
+                    </div>
+                </div>
+            </div>
+            <div class="prop-group">
+                <label>Rotation (deg)</label>
+                <input type="number" id="prop-rot" step="15" onchange="updateSelectedProp()">
+            </div>
+            <div class="prop-group">
+                <label>Scale</label>
+                <input type="number" id="prop-scale" step="1" value="1" onchange="updateSelectedProp()">
+            </div>
+        </div>
+
+        <h2>Entities (<span id="entity-count">0</span>)</h2>
+        <div id="entity-list"></div>
+    </div>
+
+    <!-- LOAD DIALOG -->
+    <input type="file" id="file-input" accept=".json" style="display:none" onchange="handleFileLoad(event)">
+
+    <script>
+        // ═══════════════════════════════════════════════════════════
+        // MAP EDITOR STATE
+        // ═══════════════════════════════════════════════════════════
+        const canvas = document.getElementById('map-canvas');
+        const ctx = canvas.getContext('2d');
+
+        let entities = [];
+        let selectedEntityIndex = -1;
+        let currentTool = 'select';
+        let placementType = null;
+        let placementSub = null;
+        let placementFaction = null;
+
+        // Camera / viewport
+        let camX = 0, camZ = 0;
+        let zoom = 0.25; // pixels per world unit
+        const MAP_SIZE = 4000; // 4km battlefield
+
+        // Drag state
+        let isDragging = false;
+        let isPanning = false;
+        let dragStartX = 0, dragStartZ = 0;
+        let dragOffsetX = 0, dragOffsetZ = 0;
+
+        // ═══════════════════════════════════════════════════════════
+        // ENTITY DEFINITIONS — visual representation
+        // ═══════════════════════════════════════════════════════════
+        const ENTITY_VISUALS = {
+            tank: { size: 14, shape: 'rect', getColor: (e) => e.faction === 'Axis' ? '#ff6b6b' : '#4dabf7' },
+            atgun: { size: 10, shape: 'triangle', getColor: (e) => e.faction === 'Axis' ? '#ff9f43' : '#74b9ff' },
+            prop: { size: 8, shape: 'circle', getColor: () => '#2ecc71' },
+            hill: { size: 30, shape: 'circle_outline', getColor: () => '#8d6e63' },
+            building: { size: 12, shape: 'rect', getColor: () => '#e67e22' },
+            spawn: { size: 20, shape: 'diamond', getColor: (e) => e.sub.includes('axis') ? '#ff6b6b' : '#4dabf7' },
+        };
+
+        // ═══════════════════════════════════════════════════════════
+        // CANVAS SETUP
+        // ═══════════════════════════════════════════════════════════
+        function resizeCanvas() {
+            const container = document.getElementById('canvas-container');
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight - 40;
+            render();
+        }
+        window.addEventListener('resize', resizeCanvas);
+
+        // World → Screen coordinates
+        function worldToScreen(wx, wz) {
+            return {
+                x: (wx - camX) * zoom + canvas.width / 2,
+                y: (wz - camZ) * zoom + canvas.height / 2
+            };
+        }
+
+        // Screen → World coordinates
+        function screenToWorld(sx, sy) {
+            return {
+                x: (sx - canvas.width / 2) / zoom + camX,
+                z: (sy - canvas.height / 2) / zoom + camZ
+            };
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        // RENDERING
+        // ═══════════════════════════════════════════════════════════
+        function render() {
+            ctx.fillStyle = '#0f1419';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Grid
+            drawGrid();
+
+            // Entities
+            entities.forEach((e, i) => drawEntity(e, i === selectedEntityIndex));
+
+            // Placement preview
+            if (currentTool === 'place' && placementType) {
+                // Show ghost at cursor
+            }
+
+            updateStatus();
+        }
+
+        function drawGrid() {
+            const gridSpacing = 100; // 100m grid
+            ctx.strokeStyle = '#1a2233';
+            ctx.lineWidth = 1;
+
+            const halfMap = MAP_SIZE / 2;
+
+            for (let w = -halfMap; w <= halfMap; w += gridSpacing) {
+                const s1 = worldToScreen(w, -halfMap);
+                const s2 = worldToScreen(w, halfMap);
+                ctx.beginPath(); ctx.moveTo(s1.x, s1.y); ctx.lineTo(s2.x, s2.y); ctx.stroke();
+
+                const s3 = worldToScreen(-halfMap, w);
+                const s4 = worldToScreen(halfMap, w);
+                ctx.beginPath(); ctx.moveTo(s3.x, s3.y); ctx.lineTo(s4.x, s4.y); ctx.stroke();
+            }
+
+            // Major grid lines every 500m
+            ctx.strokeStyle = '#243040';
+            ctx.lineWidth = 1.5;
+            for (let w = -halfMap; w <= halfMap; w += 500) {
+                const s1 = worldToScreen(w, -halfMap);
+                const s2 = worldToScreen(w, halfMap);
+                ctx.beginPath(); ctx.moveTo(s1.x, s1.y); ctx.lineTo(s2.x, s2.y); ctx.stroke();
+
+                const s3 = worldToScreen(-halfMap, w);
+                const s4 = worldToScreen(halfMap, w);
+                ctx.beginPath(); ctx.moveTo(s3.x, s3.y); ctx.lineTo(s4.x, s4.y); ctx.stroke();
+            }
+
+            // Origin cross
+            ctx.strokeStyle = '#3a4a5a';
+            ctx.lineWidth = 2;
+            const o = worldToScreen(0, 0);
+            ctx.beginPath(); ctx.moveTo(o.x - 20, o.y); ctx.lineTo(o.x + 20, o.y); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(o.x, o.y - 20); ctx.lineTo(o.x, o.y + 20); ctx.stroke();
+
+            // Axis labels
+            ctx.fillStyle = '#4a5a6a';
+            ctx.font = '10px Inter, sans-serif';
+            for (let w = -halfMap; w <= halfMap; w += 500) {
+                if (w === 0) continue;
+                const s = worldToScreen(w, 0);
+                ctx.fillText(`${w}`, s.x + 3, o.y - 5);
+                const s2 = worldToScreen(0, w);
+                ctx.fillText(`${w}`, o.x + 5, s2.y - 3);
+            }
+        }
+
+        function drawEntity(e, isSelected) {
+            const visual = ENTITY_VISUALS[e.type] || ENTITY_VISUALS.prop;
+            const s = worldToScreen(e.x, e.z);
+            const size = visual.size * Math.max(0.8, zoom * 2);
+            const color = visual.getColor(e);
+
+            ctx.save();
+            ctx.translate(s.x, s.y);
+            ctx.rotate((e.rotation || 0) * Math.PI / 180);
+
+            ctx.fillStyle = color;
+            ctx.globalAlpha = isSelected ? 1.0 : 0.8;
+
+            switch (visual.shape) {
+                case 'rect':
+                    ctx.fillRect(-size / 2, -size * 0.7, size, size * 1.4);
+                    // Turret direction indicator
+                    ctx.fillStyle = '#fff';
+                    ctx.fillRect(-2, -size * 0.7 - 6, 4, 8);
+                    break;
+                case 'circle':
+                    ctx.beginPath(); ctx.arc(0, 0, size / 2, 0, Math.PI * 2); ctx.fill();
+                    break;
+                case 'circle_outline':
+                    ctx.strokeStyle = color; ctx.lineWidth = 2;
+                    ctx.beginPath(); ctx.arc(0, 0, size, 0, Math.PI * 2); ctx.stroke();
+                    ctx.globalAlpha = 0.1; ctx.fill();
+                    break;
+                case 'triangle':
+                    ctx.beginPath();
+                    ctx.moveTo(0, -size); ctx.lineTo(size * 0.7, size * 0.5); ctx.lineTo(-size * 0.7, size * 0.5);
+                    ctx.closePath(); ctx.fill();
+                    break;
+                case 'diamond':
+                    ctx.beginPath();
+                    ctx.moveTo(0, -size); ctx.lineTo(size, 0); ctx.lineTo(0, size); ctx.lineTo(-size, 0);
+                    ctx.closePath(); ctx.fill();
+                    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+                    break;
+            }
+
+            // Selection highlight
+            if (isSelected) {
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath(); ctx.arc(0, 0, size + 6, 0, Math.PI * 2); ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            ctx.restore();
+
+            // Label
+            if (zoom > 0.15) {
+                ctx.globalAlpha = 0.7;
+                ctx.fillStyle = '#fff';
+                ctx.font = `${Math.max(9, 11 * zoom * 2)}px Inter, sans-serif`;
+                ctx.textAlign = 'center';
+                const label = e.name || e.sub || e.type;
+                ctx.fillText(label, s.x, s.y + size + 12);
+                ctx.globalAlpha = 1;
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        // TOOLS
+        // ═══════════════════════════════════════════════════════════
+        function setTool(tool) {
+            currentTool = tool;
+            document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
+            document.getElementById('tool-' + tool)?.classList.add('active');
+            canvas.style.cursor = tool === 'select' ? 'default' : tool === 'place' ? 'crosshair' : 'cell';
+            document.getElementById('status-tool').textContent = 'Tool: ' + tool.charAt(0).toUpperCase() + tool.slice(1);
+        }
+
+        function selectEntity(el, type, sub, faction) {
+            placementType = type;
+            placementSub = sub;
+            placementFaction = faction || null;
+            setTool('place');
+            document.querySelectorAll('.entity-item').forEach(e => e.classList.remove('selected'));
+            el.classList.add('selected');
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        // ENTITY MANAGEMENT
+        // ═══════════════════════════════════════════════════════════
+        function addEntity(type, sub, x, z, faction, rotation = 0) {
+            const e = {
+                type, sub, x: Math.round(x), z: Math.round(z),
+                faction: faction || null, rotation, scale: 1,
+                name: sub || type
+            };
+            entities.push(e);
+            updateEntityList();
+            render();
+            return entities.length - 1;
+        }
+
+        function removeEntity(idx) {
+            entities.splice(idx, 1);
+            if (selectedEntityIndex === idx) selectedEntityIndex = -1;
+            else if (selectedEntityIndex > idx) selectedEntityIndex--;
+            updateEntityList();
+            render();
+        }
+
+        function selectEntityByIndex(idx) {
+            selectedEntityIndex = idx;
+            const e = entities[idx];
+            if (e) {
+                document.getElementById('entity-props').style.display = 'block';
+                document.getElementById('prop-name').value = e.name || '';
+                document.getElementById('prop-x').value = e.x;
+                document.getElementById('prop-z').value = e.z;
+                document.getElementById('prop-rot').value = e.rotation || 0;
+                document.getElementById('prop-scale').value = e.scale || 1;
+            } else {
+                document.getElementById('entity-props').style.display = 'none';
+            }
+            updateEntityList();
+            render();
+        }
+
+        function updateSelectedProp() {
+            if (selectedEntityIndex < 0) return;
+            const e = entities[selectedEntityIndex];
+            e.name = document.getElementById('prop-name').value;
+            e.x = parseFloat(document.getElementById('prop-x').value) || 0;
+            e.z = parseFloat(document.getElementById('prop-z').value) || 0;
+            e.rotation = parseFloat(document.getElementById('prop-rot').value) || 0;
+            e.scale = parseFloat(document.getElementById('prop-scale').value) || 1;
+            render();
+        }
+
+        function updateEntityList() {
+            const list = document.getElementById('entity-list');
+            document.getElementById('entity-count').textContent = entities.length;
+            document.getElementById('status-entities').textContent = `Entities: ${entities.length}`;
+
+            list.innerHTML = entities.map((e, i) => {
+                const color = (ENTITY_VISUALS[e.type]?.getColor(e)) || '#888';
+                return `<div class="elist-item ${i === selectedEntityIndex ? 'selected' : ''}" onclick="selectEntityByIndex(${i})">
+            <span class="dot" style="background:${color};width:8px;height:8px;border-radius:50%;display:inline-block"></span>
+            ${e.name || e.sub} <span style="color:#555;font-size:10px">(${e.x}, ${e.z})</span>
+            <button class="del-btn" onclick="event.stopPropagation();removeEntity(${i})">✕</button>
+        </div>`;
+            }).join('');
+        }
+
+        function updateStatus() {
+            document.getElementById('status-zoom').textContent = `Zoom: ${Math.round(zoom * 400)}%`;
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        // MOUSE / INPUT HANDLERS
+        // ═══════════════════════════════════════════════════════════
+        canvas.addEventListener('mousedown', (e) => {
+            const world = screenToWorld(e.offsetX, e.offsetY);
+
+            if (e.button === 1 || (e.button === 0 && e.altKey)) {
+                // Middle click or Alt+Click = pan
+                isPanning = true;
+                dragStartX = e.offsetX; dragStartZ = e.offsetY;
+                dragOffsetX = camX; dragOffsetZ = camZ;
+                canvas.style.cursor = 'grabbing';
+                return;
+            }
+
+            if (currentTool === 'select') {
+                // Find clicked entity
+                const hitIdx = findEntityAt(world.x, world.z);
+                if (hitIdx >= 0) {
+                    selectEntityByIndex(hitIdx);
+                    isDragging = true;
+                    dragStartX = world.x - entities[hitIdx].x;
+                    dragStartZ = world.z - entities[hitIdx].z;
+                } else {
+                    selectEntityByIndex(-1);
+                    // Start panning on empty area
+                    isPanning = true;
+                    dragStartX = e.offsetX; dragStartZ = e.offsetY;
+                    dragOffsetX = camX; dragOffsetZ = camZ;
+                    canvas.style.cursor = 'grabbing';
+                }
+            } else if (currentTool === 'place' && placementType) {
+                const snap = e.shiftKey ? 50 : 10;
+                const sx = Math.round(world.x / snap) * snap;
+                const sz = Math.round(world.z / snap) * snap;
+                const idx = addEntity(placementType, placementSub, sx, sz, placementFaction);
+                selectEntityByIndex(idx);
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const world = screenToWorld(e.offsetX, e.offsetY);
+            document.getElementById('status-pos').textContent = `X: ${Math.round(world.x)} Z: ${Math.round(world.z)}`;
+
+            if (isPanning) {
+                camX = dragOffsetX - (e.offsetX - dragStartX) / zoom;
+                camZ = dragOffsetZ - (e.offsetY - dragStartZ) / zoom;
+                render();
+            }
+
+            if (isDragging && selectedEntityIndex >= 0) {
+                const ent = entities[selectedEntityIndex];
+                const snap = e.shiftKey ? 50 : 10;
+                ent.x = Math.round((world.x - dragStartX) / snap) * snap;
+                ent.z = Math.round((world.z - dragStartZ) / snap) * snap;
+                document.getElementById('prop-x').value = ent.x;
+                document.getElementById('prop-z').value = ent.z;
+                render();
+            }
+        });
+
+        canvas.addEventListener('mouseup', () => {
+            isDragging = false;
+            isPanning = false;
+            canvas.style.cursor = currentTool === 'select' ? 'default' : 'crosshair';
+        });
+
+        canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const factor = e.deltaY > 0 ? 0.85 : 1.18;
+            zoom = Math.max(0.02, Math.min(2, zoom * factor));
+            render();
+        });
+
+        // Keyboard
+        document.addEventListener('keydown', (e) => {
+            if (e.target.tagName === 'INPUT') return;
+            if (e.key === 'Delete' && selectedEntityIndex >= 0) { removeEntity(selectedEntityIndex); }
+            if (e.key === 'Escape') { setTool('select'); selectedEntityIndex = -1; render(); }
+            if (e.key === 'r' && selectedEntityIndex >= 0) {
+                entities[selectedEntityIndex].rotation = (entities[selectedEntityIndex].rotation + 45) % 360;
+                document.getElementById('prop-rot').value = entities[selectedEntityIndex].rotation;
+                render();
+            }
+        });
+
+        function findEntityAt(wx, wz) {
+            for (let i = entities.length - 1; i >= 0; i--) {
+                const e = entities[i];
+                const dist = Math.sqrt((wx - e.x) ** 2 + (wz - e.z) ** 2);
+                const hitRadius = (ENTITY_VISUALS[e.type]?.size || 10) / zoom;
+                if (dist < hitRadius) return i;
+            }
+            return -1;
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        // EXPORT / IMPORT — Scene JSON (matches SceneFile.cs)
+        // ═══════════════════════════════════════════════════════════
+        function exportScene() {
+            const scene = {
+                name: document.getElementById('scene-name').value || 'Untitled',
+                description: `Map created with Tank Battle Map Editor`,
+                version: 1,
+                terrain: { tileSize: 20, subdivisions: 200 },
+                camera: { position: [0, 40, -60], fieldOfView: 50, nearPlane: 1, farPlane: 50000, yaw: 90, pitch: -20, followOffset: [-30, 40, -60] },
+                entities: [],
+                spawnGroups: []
+            };
+
+            const MODEL_PATHS = {
+                'TigerI': 'Assets/Models/tiger1.glb', 'Panther': 'Assets/Models/panther.glb',
+                'PanzerIV': 'Assets/Models/panzer4.glb', 'PanzerIII': 'Assets/Models/panzer3.glb',
+                'StuGIII': 'Assets/Models/stug3.glb', 'Churchill': 'Assets/Models/churchill.glb',
+                'T34_85': 'Assets/Models/t34_85.glb', 'Sherman': 'Assets/Models/sherman.glb',
+                'Firefly': 'Assets/Models/firefly.glb', 'Cromwell': 'Assets/Models/cromwell.glb',
+                '88mm': 'Assets/Models/env_at_gun_88.glb', '17pdr': 'Assets/Models/env_at_gun_17pdr.glb',
+                'tree_oak': 'Assets/Models/env_tree_oak.glb', 'tree_pine': 'Assets/Models/env_tree_pine.glb',
+                'boulder': 'Assets/Models/env_boulder.glb', 'hedgerow': 'Assets/Models/env_hedgerow.glb',
+                'wreck': 'Assets/Models/env_wreck.glb', 'gentle': 'Assets/Models/env_hill_gentle.glb',
+                'village': 'Assets/Models/env_village_house.glb'
+            };
+
+            const TANK_DEFAULTS = {
+                'TigerI': { type: 'TigerI', maxSpeed: 28, turnRate: 0.8, turretTurnRate: 1.2, gunRange: 500, gunDamage: 170, reloadTime: 4.0, armorFront: 100, armorSide: 80, penetration: 165 },
+                'Panther': { type: 'Panther', maxSpeed: 36, turnRate: 1.0, turretTurnRate: 1.4, gunRange: 550, gunDamage: 145, reloadTime: 3.2, armorFront: 80, armorSide: 40, penetration: 170 },
+                'PanzerIV': { type: 'PanzerIV', maxSpeed: 32, turnRate: 1.2, turretTurnRate: 1.5, gunRange: 400, gunDamage: 100, reloadTime: 2.5, armorFront: 50, armorSide: 30, penetration: 110 },
+                'StuGIII': { type: 'StuGIII', maxSpeed: 32, turnRate: 0.9, turretTurnRate: 0, gunRange: 450, gunDamage: 125, reloadTime: 3.2, armorFront: 80, armorSide: 40, penetration: 140 },
+                'Churchill': { type: 'Churchill', maxSpeed: 22, turnRate: 0.7, turretTurnRate: 1.0, gunRange: 420, gunDamage: 105, reloadTime: 2.5, armorFront: 152, armorSide: 95, penetration: 120 },
+                'T34_85': { type: 'T34_85', maxSpeed: 40, turnRate: 1.4, turretTurnRate: 1.5, gunRange: 440, gunDamage: 130, reloadTime: 2.2, armorFront: 60, armorSide: 52, penetration: 140 },
+                'Sherman': { type: 'Sherman', maxSpeed: 34, turnRate: 1.2, turretTurnRate: 1.5, gunRange: 410, gunDamage: 100, reloadTime: 2.1, armorFront: 64, armorSide: 44, penetration: 110 },
+                'Firefly': { type: 'Firefly', maxSpeed: 32, turnRate: 1.1, turretTurnRate: 1.4, gunRange: 520, gunDamage: 175, reloadTime: 3.0, armorFront: 64, armorSide: 44, penetration: 200 },
+            };
+
+            entities.forEach(e => {
+                const def = {
+                    name: e.name,
+                    category: e.type,
+                    position: [e.x, 0, e.z],
+                    rotation: [e.rotation, 0, 0],
+                    scale: [e.scale || 1, e.scale || 1, e.scale || 1]
+                };
+
+                if (e.type === 'tank') {
+                    def.modelPath = MODEL_PATHS[e.sub] || `Assets/Models/${e.sub.toLowerCase()}.glb`;
+                    def.color = e.faction === 'Axis' ? [0.55, 0.52, 0.40, 1] : [0.40, 0.55, 0.30, 1];
+                    def.scale = [10, 10, 10];
+                    def.health = 200;
+                    def.faction = e.faction === 'Axis' ? 'Red' : 'Blue';
+                    def.tank = TANK_DEFAULTS[e.sub] || { type: e.sub, maxSpeed: 30, gunRange: 400, gunDamage: 100 };
+                    def.tank.platoonId = 1;
+                    def.tank.commander = e.faction === 'Axis' ? 'Blitzkrieg' : 'BoldCharge';
+                    def.weapon = { type: 'Standard', range: def.tank.gunRange, damage: def.tank.gunDamage, reloadTime: def.tank.reloadTime || 3, projectileSpeed: 250 };
+                    def.ai = { isInFormation: true, hasFormationTarget: true, formationTarget: [e.x, 0, e.z] };
+                } else if (e.type === 'atgun') {
+                    def.meshId = MODEL_PATHS[e.sub];
+                    def.scale = [12, 12, 12];
+                    def.health = 120;
+                    def.faction = e.faction === 'Axis' ? 'Red' : 'Blue';
+                    def.tank = { type: 'StuGIII', maxSpeed: 0, turnRate: 0, turretTurnRate: 0, gunRange: 600, gunDamage: 180, reloadTime: 4, armorFront: 15, armorSide: 5, penetration: 200, tacState: 'Halted' };
+                    def.weapon = { type: 'HeavyCannon', range: 600, damage: 180, reloadTime: 4, projectileSpeed: 250 };
+                    def.ai = { isInFormation: true, hasFormationTarget: true, formationTarget: [e.x, 0, e.z] };
+                } else if (e.type === 'hill') {
+                    def.modelPath = MODEL_PATHS[e.sub] || MODEL_PATHS.gentle;
+                } else {
+                    def.modelPath = MODEL_PATHS[e.sub] || `Assets/Models/env_${e.sub}.glb`;
+                    def.color = [1, 1, 1, 1];
+                }
+
+                scene.entities.push(def);
+            });
+
+            const json = JSON.stringify(scene, null, 2);
+            const blob = new Blob([json], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${scene.name.replace(/\s+/g, '_').toLowerCase()}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        function loadScene() {
+            document.getElementById('file-input').click();
+        }
+
+        function handleFileLoad(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const scene = JSON.parse(e.target.result);
+                    document.getElementById('scene-name').value = scene.name || 'Loaded';
+                    entities = [];
+
+                    (scene.entities || []).forEach(def => {
+                        const type = def.category || (def.tank ? 'tank' : def.modelPath ? 'prop' : 'prop');
+                        const sub = def.tank?.type || def.name || 'unknown';
+                        const faction = def.faction === 'Red' ? 'Axis' : def.faction === 'Blue' ? 'Allies' : null;
+                        const x = def.position?.[0] || 0;
+                        const z = def.position?.[2] || 0;
+                        const rot = def.rotation?.[0] || 0;
+                        addEntity(type, sub, x, z, faction, rot);
+                        entities[entities.length - 1].name = def.name || sub;
+                    });
+
+                    updateEntityList();
+                    render();
+                } catch (err) {
+                    alert('Failed to load scene: ' + err.message);
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function clearAll() {
+            if (!confirm('Clear all entities?')) return;
+            entities = [];
+            selectedEntityIndex = -1;
+            updateEntityList();
+            render();
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        // INIT
+        // ═══════════════════════════════════════════════════════════
+        resizeCanvas();
+        render();
+    </script>
+</body>
+
+</html>

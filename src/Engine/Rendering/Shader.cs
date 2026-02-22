@@ -6,6 +6,14 @@ public class Shader : IDisposable
 {
     private uint _handle;
     private GL _gl;
+    private int _logCounter = 0;
+
+    /// <summary>Create shader from pre-compiled program handle (used by ShaderLibrary).</summary>
+    public Shader(GL gl, uint programHandle)
+    {
+        _gl = gl;
+        _handle = programHandle;
+    }
 
     public Shader(GL gl, string vertexPath, string fragmentPath)
     {
@@ -73,8 +81,26 @@ public class Shader : IDisposable
     {
         int location = _gl.GetUniformLocation(_handle, name);
         if (location == -1) return;
-        // Transpose = true because System.Numerics is Row-Major and GLSL is Column-Major.
-        _gl.UniformMatrix4(location, 1, true, (float*)&value);
+        
+        // Detailed log for uProj to catch the "Identity" or "Broken" matrix state
+        // Matrix upload logic
+
+        unsafe
+        {
+            _gl.UniformMatrix4(location, 1, false, (float*)&value);
+        }
+    }
+
+    public void SetUniform(string name, System.Numerics.Vector3 value)
+    {
+        int location = _gl.GetUniformLocation(_handle, name);
+        _gl.Uniform3(location, value.X, value.Y, value.Z);
+    }
+
+    public void SetUniform(string name, System.Numerics.Quaternion value)
+    {
+        int location = _gl.GetUniformLocation(_handle, name);
+        _gl.Uniform4(location, value.X, value.Y, value.Z, value.W);
     }
 
     public void SetUniform(string name, System.Numerics.Vector4 value)
@@ -84,12 +110,6 @@ public class Shader : IDisposable
         _gl.Uniform4(location, value.X, value.Y, value.Z, value.W);
     }
 
-    public void SetUniform(string name, System.Numerics.Vector3 value)
-    {
-        int location = _gl.GetUniformLocation(_handle, name);
-        if (location == -1) return;
-        _gl.Uniform3(location, value.X, value.Y, value.Z);
-    }
 
     public void Dispose()
     {

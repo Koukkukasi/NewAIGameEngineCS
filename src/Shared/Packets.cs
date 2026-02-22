@@ -19,7 +19,7 @@ public enum PacketType
 [MemoryPackable]
 public partial class LoginPacket
 {
-    public string Username { get; set; }
+    public string Username { get; set; } = null!;
 }
 
 [MemoryPackable]
@@ -34,7 +34,7 @@ public partial class PlayerInputPacket
 public partial class GameStatePacket
 {
     public int Tick { get; set; }
-    public List<PlayerState> Players { get; set; }
+    public List<PlayerState> Players { get; set; } = null!;
 }
 
 [MemoryPackable]

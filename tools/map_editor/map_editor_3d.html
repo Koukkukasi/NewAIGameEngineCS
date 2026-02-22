@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>🗺️ 3D Tank Battle Map Editor</title>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --bg2: #161b22;
+            --bg3: #21262d;
+            --border: #30363d;
+            --text: #e6edf3;
+            --text2: #8b949e;
+            --accent: #58a6ff;
+            --accent2: #79c0ff;
+            --danger: #f85149;
+            --success: #3fb950;
+            --warn: #d29922
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box
+        }
+
+        body {
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            flex-direction: column
+        }
+
+        header {
+            background: var(--bg2);
+            border-bottom: 1px solid var(--border);
+            padding: 6px 16px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-shrink: 0
+        }
+
+        header h1 {
+            font-size: 16px;
+            font-weight: 600;
+            white-space: nowrap
+        }
+
+        header .sep {
+            width: 1px;
+            height: 20px;
+            background: var(--border)
+        }
+
+        .toolbar {
+            display: flex;
+            gap: 4px
+        }
+
+        .toolbar button {
+            background: var(--bg3);
+            color: var(--text);
+            border: 1px solid var(--border);
+            padding: 5px 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: .15s
+        }
+
+        .toolbar button:hover {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent)
+        }
+
+        .toolbar button.active {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent)
+        }
+
+        .main {
+            display: flex;
+            flex: 1;
+            overflow: hidden
+        }
+
+        #viewport {
+            flex: 1;
+            position: relative;
+            background: #1a1a2e
+        }
+
+        #viewport canvas {
+            display: block;
+            width: 100%;
+            height: 100%
+        }
+
+        .sidebar {
+            width: 280px;
+            background: var(--bg2);
+            border-left: 1px solid var(--border);
+            overflow-y: auto;
+            flex-shrink: 0;
+            padding: 12px
+        }
+
+        .sidebar h3 {
+            font-size: 13px;
+            color: var(--text2);
+            text-transform: uppercase;
+            letter-spacing: .5px;
+            margin: 12px 0 6px;
+            padding-bottom: 4px;
+            border-bottom: 1px solid var(--border)
+        }
+
+        .sidebar h3:first-child {
+            margin-top: 0
+        }
+
+        .field {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin: 4px 0
+        }
+
+        .field label {
+            font-size: 12px;
+            color: var(--text2);
+            min-width: 60px
+        }
+
+        .field input,
+        .field select {
+            background: var(--bg3);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 4px 6px;
+            border-radius: 4px;
+            font-size: 12px;
+            flex: 1;
+            min-width: 0
+        }
+
+        .field input[type=range] {
+            padding: 0
+        }
+
+        .entity-list {
+            max-height: 200px;
+            overflow-y: auto;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--bg)
+        }
+
+        .entity-item {
+            padding: 5px 8px;
+            font-size: 11px;
+            cursor: pointer;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            justify-content: space-between
+        }
+
+        .entity-item:hover {
+            background: var(--bg3)
+        }
+
+        .entity-item.selected {
+            background: rgba(88, 166, 255, .2);
+            border-color: var(--accent)
+        }
+
+        .btn {
+            background: var(--accent);
+            color: #fff;
+            border: none;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 12px;
+            width: 100%;
+            margin: 4px 0;
+            transition: .15s
+        }
+
+        .btn:hover {
+            background: var(--accent2)
+        }
+
+        .btn.danger {
+            background: var(--danger)
+        }
+
+        .btn.success {
+            background: var(--success);
+            color: #000
+        }
+
+        #statusbar {
+            background: var(--bg2);
+            border-top: 1px solid var(--border);
+            padding: 4px 16px;
+            font-size: 11px;
+            color: var(--text2);
+            display: flex;
+            gap: 16px;
+            flex-shrink: 0
+        }
+
+        .brush-settings {
+            display: none
+        }
+
+        .brush-settings.visible {
+            display: block
+        }
+
+        .color-swatch {
+            width: 20px;
+            height: 20px;
+            border-radius: 4px;
+            border: 1px solid var(--border);
+            cursor: pointer;
+            display: inline-block
+        }
+
+        .palette {
+            display: flex;
+            gap: 4px;
+            flex-wrap: wrap;
+            margin: 4px 0
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1>🗺️ 3D Map Editor</h1>
+        <div class="sep"></div>
+        <div class="toolbar" id="tools">
+            <button id="btn-orbit" class="active" onclick="setTool('orbit')">🔄 Orbit</button>
+            <button id="btn-select" onclick="setTool('select')">🎯 Select</button>
+            <button id="btn-raise" onclick="setTool('raise')">⬆️ Raise</button>
+            <button id="btn-lower" onclick="setTool('lower')">⬇️ Lower</button>
+            <button id="btn-smooth" onclick="setTool('smooth')">🌊 Smooth</button>
+            <button id="btn-flatten" onclick="setTool('flatten')">📐 Flatten</button>
+            <button id="btn-paint" onclick="setTool('paint')">🎨 Paint</button>
+            <button id="btn-place" onclick="setTool('place')">📦 Place</button>
+        </div>
+        <div class="sep"></div>
+        <div class="toolbar">
+            <button onclick="generateNewMap()">🆕 Generate</button>
+            <button onclick="exportScene()">💾 Export</button>
+            <button onclick="loadScene()">📂 Load</button>
+        </div>
+    </header>
+    <div class="main">
+        <div id="viewport"></div>
+        <div class="sidebar">
+            <h3>🗺️ Map Settings</h3>
+            <div class="field"><label>Name</label><input id="map-name" value="Battlefield Alpha"></div>
+            <div class="field"><label>Size</label><select id="map-size">
+                    <option value="64">64 (Small)</option>
+                    <option value="128" selected>128 (Medium)</option>
+                    <option value="256">256 (Large)</option>
+                </select></div>
+            <div class="field"><label>Seed</label><input id="map-seed" type="number" value="42"></div>
+            <div class="field"><label>Height</label><input id="map-height" type="range" min="5" max="60"
+                    value="25"><span id="map-height-val">25</span></div>
+            <div class="brush-settings" id="brush-panel">
+                <h3>🖌️ Brush</h3>
+                <div class="field"><label>Radius</label><input id="brush-radius" type="range" min="2" max="30"
+                        value="8"><span id="brush-radius-val">8</span></div>
+                <div class="field"><label>Strength</label><input id="brush-radius2" type="range" min="1" max="20"
+                        value="5"><span id="brush-str-val">5</span></div>
+            </div>
+            <div class="brush-settings" id="paint-panel">
+                <h3>🎨 Terrain Paint</h3>
+                <div class="palette" id="paint-palette"></div>
+            </div>
+            <div class="brush-settings" id="place-panel">
+                <h3>📦 Place Assets</h3>
+                <div class="field"><label>Type</label><select id="place-type">
+                        <optgroup label="Vehicles">
+                            <option value="TigerI">Tiger I</option>
+                            <option value="Panther">Panther</option>
+                            <option value="PanzerIV">Panzer IV</option>
+                            <option value="Sherman">M4 Sherman</option>
+                            <option value="T34_85">T-34/85</option>
+                            <option value="Churchill">Churchill</option>
+                            <option value="Firefly">Firefly</option>
+                            <option value="Cromwell">Cromwell</option>
+                        </optgroup>
+                        <optgroup label="Fortifications">
+                            <option value="88mm">88mm AT Gun</option>
+                            <option value="17pdr">17pdr AT Gun</option>
+                            <option value="bunker">Bunker</option>
+                            <option value="trench">Trench</option>
+                        </optgroup>
+                        <optgroup label="Environment">
+                            <option value="tree_oak">Oak Tree</option>
+                            <option value="tree_pine">Pine Tree</option>
+                            <option value="boulder">Boulder</option>
+                            <option value="hedgerow">Hedgerow</option>
+                            <option value="village">Village House</option>
+                            <option value="wreck">Vehicle Wreck</option>
+                            <option value="bridge">Bridge</option>
+                        </optgroup>
+                    </select></div>
+                <div class="field"><label>Faction</label><select id="place-faction">
+                        <option value="Axis">Axis</option>
+                        <option value="Allies">Allies</option>
+                        <option value="Neutral">Neutral</option>
+                    </select></div>
+            </div>
+            <h3>📋 Entities (<span id="entity-count">0</span>)</h3>
+            <div class="entity-list" id="entity-list"></div>
+            <div id="prop-panel" style="display:none">
+                <h3>⚙️ Properties</h3>
+                <div class="field"><label>Name</label><input id="prop-name"></div>
+                <div class="field"><label>X</label><input id="prop-x" type="number"></div>
+                <div class="field"><label>Z</label><input id="prop-z" type="number"></div>
+                <div class="field"><label>Rot</label><input id="prop-rot" type="number" step="15"></div>
+                <div class="field"><label>Scale</label><input id="prop-scale" type="number" step="0.1" value="1"></div>
+                <button class="btn danger" onclick="deleteSelected()">🗑️ Delete</button>
+            </div>
+            <h3>📊 Stats</h3>
+            <div id="stats" style="font-size:11px;color:var(--text2)"></div>
+        </div>
+    </div>
+    <div id="statusbar">
+        <span id="status-tool">Tool: Orbit</span>
+        <span id="status-pos">X: 0 Z: 0</span>
+        <span id="status-fps">FPS: 0</span>
+    </div>
+    <input type="file" id="file-input" accept=".json" style="display:none" onchange="handleFileLoad(event)">
+    <script
+        type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // ═══════════════════════════════════════════════════
+        // STATE
+        // ═══════════════════════════════════════════════════
+        let currentTool = 'orbit', gridSize = 128, heightScale = 25, seed = 42;
+        let terrain = null, terrainGeo = null, terrainMesh = null;
+        let heights = [], biomeColors = [];
+        let entities = [], placedMeshes = [], selectedIdx = -1;
+        let brushRadius = 8, brushStrength = 5, paintColor = 0;
+        let scene, camera, renderer, controls, raycaster, mouse;
+        let brushIndicator, gridHelper;
+        const clock = new THREE.Clock();
+        let frameCount = 0, lastFpsTime = 0;
+
+        const BIOME_COLORS = [
+            { name: 'Grass', color: new THREE.Color(.28, .52, .12) },
+            { name: 'Forest', color: new THREE.Color(.10, .35, .05) },
+            { name: 'Dirt', color: new THREE.Color(.45, .38, .25) },
+            { name: 'Road', color: new THREE.Color(.40, .35, .25) },
+            { name: 'Rock', color: new THREE.Color(.42, .38, .28) },
+            { name: 'Sand', color: new THREE.Color(.65, .58, .35) },
+            { name: 'Mud', color: new THREE.Color(.30, .28, .18) },
+            { name: 'Water', color: new THREE.Color(.15, .30, .45) },
+        ];
+
+        const ASSET_COLORS = {
+            TigerI: 0xA89040, Panther: 0x998030, PanzerIV: 0x9E8548, Sherman: 0x486030,
+            T34_85: 0x386020, Churchill: 0x405B30, Firefly: 0x405928, Cromwell: 0x4D6133,
+            '88mm': 0x888060, '17pdr': 0x607050, bunker: 0x606060, trench: 0x504030,
+            tree_oak: 0x2A5510, tree_pine: 0x1A4508, boulder: 0x706860, hedgerow: 0x305018,
+            village: 0x8B7355, wreck: 0x554030, bridge: 0x705830,
+        };
+
+        // ═══════════════════════════════════════════════════
+        // INIT THREE.JS
+        // ═══════════════════════════════════════════════════
+        function init() {
+            const vp = document.getElementById('viewport');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a2e);
+            scene.fog = new THREE.Fog(0x1a1a2e, 800, 2000);
+
+            camera = new THREE.PerspectiveCamera(50, vp.clientWidth / vp.clientHeight, 1, 5000);
+            camera.position.set(0, 200, -300);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(vp.clientWidth, vp.clientHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            vp.appendChild(renderer.domElement);
+
+            controls = new OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 0, 0);
+            controls.maxPolarAngle = Math.PI * 0.48;
+            controls.minDistance = 20; controls.maxDistance = 1500;
+            controls.enableDamping = true; controls.dampingFactor = 0.08;
+
+            // Lighting
+            const amb = new THREE.AmbientLight(0x6688aa, 0.5); scene.add(amb);
+            const sun = new THREE.DirectionalLight(0xfff5e0, 1.8);
+            sun.position.set(200, 300, -100); sun.castShadow = true;
+            sun.shadow.mapSize.set(2048, 2048);
+            sun.shadow.camera.left = -500; sun.shadow.camera.right = 500;
+            sun.shadow.camera.top = 500; sun.shadow.camera.bottom = -500;
+            scene.add(sun);
+            const hemi = new THREE.HemisphereLight(0x88aadd, 0x445522, 0.4); scene.add(hemi);
+
+            // Sky gradient
+            const skyGeo = new THREE.SphereGeometry(2000, 32, 32);
+            const skyMat = new THREE.ShaderMaterial({
+                side: THREE.BackSide, uniforms: {},
+                vertexShader: `varying vec3 vPos;void main(){vPos=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+                fragmentShader: `varying vec3 vPos;void main(){float h=normalize(vPos).y;vec3 top=vec3(.35,.55,.85);vec3 bot=vec3(.75,.82,.92);vec3 hz=vec3(.9,.85,.75);float t=max(0.,h);gl_FragColor=vec4(mix(hz,mix(bot,top,t),smoothstep(-.02,.1,h)),1.);}`
+            });
+            scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+            // Water plane
+            const waterGeo = new THREE.PlaneGeometry(2000, 2000);
+            const waterMat = new THREE.MeshPhongMaterial({ color: 0x1a4a6a, transparent: true, opacity: .7, shininess: 100 });
+            const water = new THREE.Mesh(waterGeo, waterMat);
+            water.rotation.x = -Math.PI / 2; water.position.y = 2; water.name = 'water'; scene.add(water);
+
+            // Grid
+            gridHelper = new THREE.GridHelper(1000, 50, 0x333355, 0x222244);
+            gridHelper.position.y = 0.1; scene.add(gridHelper);
+
+            // Brush indicator
+            const bGeo = new THREE.RingGeometry(1, 1.2, 32);
+            const bMat = new THREE.MeshBasicMaterial({ color: 0x58a6ff, side: THREE.DoubleSide, transparent: true, opacity: .6 });
+            brushIndicator = new THREE.Mesh(bGeo, bMat);
+            brushIndicator.rotation.x = -Math.PI / 2; brushIndicator.visible = false;
+            scene.add(brushIndicator);
+
+            raycaster = new THREE.Raycaster();
+            mouse = new THREE.Vector2();
+
+            // Events
+            renderer.domElement.addEventListener('pointermove', onPointerMove);
+            renderer.domElement.addEventListener('pointerdown', onPointerDown);
+            renderer.domElement.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('resize', onResize);
+            document.addEventListener('keydown', onKeyDown);
+
+            // UI bindings
+            document.getElementById('map-height').oninput = e => { heightScale = +e.target.value; document.getElementById('map-height-val').textContent = heightScale };
+            document.getElementById('brush-radius').oninput = e => { brushRadius = +e.target.value; document.getElementById('brush-radius-val').textContent = brushRadius };
+            document.getElementById('brush-radius2').oninput = e => { brushStrength = +e.target.value; document.getElementById('brush-str-val').textContent = brushStrength };
+
+            // Paint palette
+            const pal = document.getElementById('paint-palette');
+            BIOME_COLORS.forEach((b, i) => {
+                const s = document.createElement('div'); s.className = 'color-swatch';
+                s.style.background = `#${b.color.getHexString()}`; s.title = b.name;
+                s.onclick = () => { paintColor = i; pal.querySelectorAll('.color-swatch').forEach(x => x.style.outline = ''); s.style.outline = '2px solid var(--accent)' };
+                pal.appendChild(s);
+            });
+
+            generateTerrain();
+            animate();
+        }
+
+        // ═══════════════════════════════════════════════════
+        // TERRAIN GENERATION
+        // ═══════════════════════════════════════════════════
+        function noise2D(x, y) {
+            const n = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+            return n - Math.floor(n);
+        }
+        function perlin(x, y) {
+            const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+            const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+            const n00 = noise2D(ix, iy), n10 = noise2D(ix + 1, iy), n01 = noise2D(ix, iy + 1), n11 = noise2D(ix + 1, iy + 1);
+            return n00 * (1 - sx) * (1 - sy) + n10 * sx * (1 - sy) + n01 * (1 - sx) * sy + n11 * sx * sy;
+        }
+        function fbm(x, y, oct = 6) {
+            let v = 0, a = 1, ta = 0, f = 1;
+            for (let i = 0; i < oct; i++) { v += perlin(x * f, y * f) * a; ta += a; a *= .45; f *= 2.1 }
+            return v / ta;
+        }
+
+        function generateTerrain() {
+            gridSize = +document.getElementById('map-size').value;
+            seed = +document.getElementById('map-seed').value;
+            heightScale = +document.getElementById('map-height').value;
+            const tileSize = 500 / gridSize;
+            const half = 250;
+            const ox = seed * 1.37, oz = seed * 2.71;
+
+            heights = new Float32Array(gridSize * gridSize);
+            biomeColors = new Float32Array(gridSize * gridSize * 3);
+
+            for (let z = 0; z < gridSize; z++) {
+                for (let x = 0; x < gridSize; x++) {
+                    let h = fbm((x + ox) * .008, (z + oz) * .008);
+                    // Ridge
+                    let r = 1 - Math.abs(perlin((x + ox + 500) * .005, (z + oz + 500) * .005));
+                    r = r * r; h = h * .7 + r * .3;
+                    // Edge falloff
+                    const eX = Math.min(x / 15, (gridSize - 1 - x) / 15), eZ = Math.min(z / 15, (gridSize - 1 - z) / 15);
+                    const edge = Math.min(1, Math.min(eX, eZ));
+                    // Center flatten
+                    const cx = gridSize / 2, cz = gridSize / 2, d = Math.sqrt((x - cx) ** 2 + (z - cz) ** 2), fr = gridSize * .15;
+                    let blend = d < fr * 2 ? Math.max(0, 1 - d / (fr * 2)) : 0; blend *= blend;
+                    h = h * (1 - blend * .5) + .3 * blend * .5;
+
+                    const fh = (h * .5 + .5) * heightScale * edge;
+                    heights[z * gridSize + x] = fh;
+
+                    // Biome color
+                    const m = (perlin((x + ox + 1000) * .012, (z + oz + 1000) * .012) + 1) * .5;
+                    const nh = fh / heightScale;
+                    let c;
+                    if (nh < .08) c = BIOME_COLORS[7].color;
+                    else if (nh > .65) c = BIOME_COLORS[4].color;
+                    else if (m > .6) c = BIOME_COLORS[1].color;
+                    else if (m < .3) c = BIOME_COLORS[2].color;
+                    else c = BIOME_COLORS[0].color;
+                    const v = (.97 + Math.random() * .06);
+                    const idx = (z * gridSize + x) * 3;
+                    biomeColors[idx] = c.r * v; biomeColors[idx + 1] = c.g * v; biomeColors[idx + 2] = c.b * v;
+                }
+            }
+
+            // Simple erosion
+            for (let i = 0; i < 1500; i++) {
+                let px = Math.random() * (gridSize - 2) + 1, pz = Math.random() * (gridSize - 2) + 1;
+                for (let s = 0; s < 30; s++) {
+                    const ix = px | 0, iz = pz | 0;
+                    if (ix < 1 || ix >= gridSize - 1 || iz < 1 || iz >= gridSize - 1) break;
+                    const gx = heights[iz * gridSize + ix + 1] - heights[iz * gridSize + ix - 1];
+                    const gz = heights[(iz + 1) * gridSize + ix] - heights[(iz - 1) * gridSize + ix];
+                    const ln = Math.sqrt(gx * gx + gz * gz); if (ln < .001) break;
+                    const nx = (px - gx / ln) | 0, nz = (pz - gz / ln) | 0;
+                    if (nx < 1 || nx >= gridSize - 1 || nz < 1 || nz >= gridSize - 1) break;
+                    const hd = heights[nz * gridSize + nx] - heights[iz * gridSize + ix];
+                    if (hd < 0) heights[iz * gridSize + ix] += hd * .15;
+                    px = nx + Math.random() * .6 - .3; pz = nz + Math.random() * .6 - .3;
+                }
+            }
+
+            buildTerrainMesh(tileSize, half);
+            updateStats();
+        }
+
+        function buildTerrainMesh(tileSize, half) {
+            if (terrainMesh) { scene.remove(terrainMesh); terrainGeo.dispose() }
+            terrainGeo = new THREE.BufferGeometry();
+            const verts = new Float32Array(gridSize * gridSize * 3);
+            const colors = new Float32Array(gridSize * gridSize * 3);
+            const indices = [];
+
+            for (let z = 0; z < gridSize; z++) {
+                for (let x = 0; x < gridSize; x++) {
+                    const i = z * gridSize + x;
+                    verts[i * 3] = x * tileSize - half;
+                    verts[i * 3 + 1] = heights[i];
+                    verts[i * 3 + 2] = z * tileSize - half;
+                    colors[i * 3] = biomeColors[i * 3]; colors[i * 3 + 1] = biomeColors[i * 3 + 1]; colors[i * 3 + 2] = biomeColors[i * 3 + 2];
+                }
+            }
+            for (let z = 0; z < gridSize - 1; z++) {
+                for (let x = 0; x < gridSize - 1; x++) {
+                    const a = z * gridSize + x, b = a + 1, c = (z + 1) * gridSize + x, d = c + 1;
+                    indices.push(a, c, b, b, c, d);
+                }
+            }
+            terrainGeo.setIndex(indices);
+            terrainGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+            terrainGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            terrainGeo.computeVertexNormals();
+
+            const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .85, metalness: 0, flatShading: false });
+            terrainMesh = new THREE.Mesh(terrainGeo, mat);
+            terrainMesh.receiveShadow = true; terrainMesh.name = 'terrain';
+            scene.add(terrainMesh);
+        }
+
+        // ═══════════════════════════════════════════════════
+        // TOOLS
+        // ═══════════════════════════════════════════════════
+        window.setTool = function (t) {
+            currentTool = t;
+            document.querySelectorAll('#tools button').forEach(b => b.classList.remove('active'));
+            document.getElementById('btn-' + t)?.classList.add('active');
+            document.getElementById('status-tool').textContent = 'Tool: ' + t.charAt(0).toUpperCase() + t.slice(1);
+            controls.enabled = (t === 'orbit' || t === 'select');
+            brushIndicator.visible = ['raise', 'lower', 'smooth', 'flatten', 'paint'].includes(t);
+            document.getElementById('brush-panel').className = 'brush-settings' + (['raise', 'lower', 'smooth', 'flatten', 'paint'].includes(t) ? ' visible' : '');
+            document.getElementById('paint-panel').className = 'brush-settings' + (t === 'paint' ? ' visible' : '');
+            document.getElementById('place-panel').className = 'brush-settings' + (t === 'place' ? ' visible' : '');
+        };
+
+        let isPointerDown = false;
+        function onPointerDown(e) {
+            isPointerDown = true;
+            if (currentTool === 'place') placeAsset(e);
+            else if (currentTool === 'select') selectAsset(e);
+        }
+        function onPointerUp() { isPointerDown = false }
+
+        function onPointerMove(e) {
+            const rect = renderer.domElement.getBoundingClientRect();
+            mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            if (terrainMesh) {
+                const hits = raycaster.intersectObject(terrainMesh);
+                if (hits.length > 0) {
+                    const p = hits[0].point;
+                    document.getElementById('status-pos').textContent = `X: ${p.x.toFixed(0)} Y: ${p.y.toFixed(1)} Z: ${p.z.toFixed(0)}`;
+                    brushIndicator.position.set(p.x, p.y + .5, p.z);
+                    const s = brushRadius * (500 / gridSize);
+                    brushIndicator.scale.set(s, s, s);
+
+                    if (isPointerDown && ['raise', 'lower', 'smooth', 'flatten', 'paint'].includes(currentTool)) {
+                        applyBrush(p);
+                    }
+                }
+            }
+        }
+
+        function applyBrush(worldPos) {
+            const tileSize = 500 / gridSize, half = 250;
+            const cx = Math.round((worldPos.x + half) / tileSize);
+            const cz = Math.round((worldPos.z + half) / tileSize);
+            const r = brushRadius;
+            const str = brushStrength * .15;
+            const posAttr = terrainGeo.getAttribute('position');
+            const colAttr = terrainGeo.getAttribute('color');
+            let changed = false;
+
+            for (let dz = -r; dz <= r; dz++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    const gx = cx + dx, gz = cz + dz;
+                    if (gx < 0 || gx >= gridSize || gz < 0 || gz >= gridSize) continue;
+                    const d = Math.sqrt(dx * dx + dz * dz); if (d > r) continue;
+                    const fall = (1 - d / r) ** 2;
+                    const idx = gz * gridSize + gx;
+
+                    if (currentTool === 'raise') { heights[idx] += str * fall; changed = true }
+                    else if (currentTool === 'lower') { heights[idx] -= str * fall; changed = true }
+                    else if (currentTool === 'flatten') {
+                        const target = heights[cz * gridSize + cx];
+                        heights[idx] += (target - heights[idx]) * fall * .3; changed = true;
+                    } else if (currentTool === 'smooth') {
+                        if (gx > 0 && gx < gridSize - 1 && gz > 0 && gz < gridSize - 1) {
+                            const avg = (heights[(gz - 1) * gridSize + gx] + heights[(gz + 1) * gridSize + gx] + heights[gz * gridSize + gx - 1] + heights[gz * gridSize + gx + 1]) * .25;
+                            heights[idx] += (avg - heights[idx]) * fall * .3; changed = true;
+                        }
+                    } else if (currentTool === 'paint') {
+                        const c = BIOME_COLORS[paintColor].color;
+                        const ci = idx * 3;
+                        biomeColors[ci] += (c.r - biomeColors[ci]) * fall * .4;
+                        biomeColors[ci + 1] += (c.g - biomeColors[ci + 1]) * fall * .4;
+                        biomeColors[ci + 2] += (c.b - biomeColors[ci + 2]) * fall * .4;
+                        colAttr.setXYZ(idx, biomeColors[ci], biomeColors[ci + 1], biomeColors[ci + 2]);
+                        colAttr.needsUpdate = true; changed = true;
+                    }
+
+                    if (changed && currentTool !== 'paint') {
+                        posAttr.setY(idx, heights[idx]);
+                    }
+                }
+            }
+            if (changed) {
+                posAttr.needsUpdate = true;
+                terrainGeo.computeVertexNormals();
+            }
+        }
+
+        // ═══════════════════════════════════════════════════
+        // ENTITY MANAGEMENT
+        // ═══════════════════════════════════════════════════
+        function placeAsset(e) {
+            raycaster.setFromCamera(mouse, camera);
+            const hits = raycaster.intersectObject(terrainMesh);
+            if (!hits.length) return;
+            const p = hits[0].point;
+            const type = document.getElementById('place-type').value;
+            const faction = document.getElementById('place-faction').value;
+
+            const ent = { type, faction, x: p.x, y: p.y, z: p.z, rotation: 0, scale: 1, name: `${type}_${entities.length}` };
+            entities.push(ent);
+
+            // Create visual
+            const color = ASSET_COLORS[type] || 0xaaaaaa;
+            let geo;
+            if (['tree_oak', 'tree_pine'].includes(type)) {
+                geo = new THREE.ConeGeometry(3, 12, 6);
+            } else if (type === 'boulder') {
+                geo = new THREE.DodecahedronGeometry(3);
+            } else if (['bunker', 'village'].includes(type)) {
+                geo = new THREE.BoxGeometry(8, 5, 6);
+            } else if (type === 'bridge') {
+                geo = new THREE.BoxGeometry(20, 2, 6);
+            } else {
+                geo = new THREE.BoxGeometry(6, 3, 10);
+            }
+            const mat = new THREE.MeshStandardMaterial({ color, roughness: .7, metalness: .3 });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(p.x, p.y + 1.5, p.z); mesh.castShadow = true;
+            scene.add(mesh);
+            placedMeshes.push(mesh);
+            updateEntityList(); updateStats();
+        }
+
+        function selectAsset(e) {
+            raycaster.setFromCamera(mouse, camera);
+            const hits = raycaster.intersectObjects(placedMeshes);
+            if (hits.length > 0) {
+                const idx = placedMeshes.indexOf(hits[0].object);
+                if (idx >= 0) selectEntity(idx);
+            } else { selectedIdx = -1; updateEntityList(); document.getElementById('prop-panel').style.display = 'none' }
+        }
+
+        function selectEntity(idx) {
+            selectedIdx = idx;
+            const ent = entities[idx];
+            document.getElementById('prop-panel').style.display = 'block';
+            document.getElementById('prop-name').value = ent.name;
+            document.getElementById('prop-x').value = ent.x.toFixed(0);
+            document.getElementById('prop-z').value = ent.z.toFixed(0);
+            document.getElementById('prop-rot').value = ent.rotation;
+            document.getElementById('prop-scale').value = ent.scale;
+            // Highlight
+            placedMeshes.forEach((m, i) => { m.material.emissive?.setHex(i === idx ? 0x224488 : 0) });
+            updateEntityList();
+        }
+
+        window.deleteSelected = function () {
+            if (selectedIdx < 0) return;
+            scene.remove(placedMeshes[selectedIdx]);
+            placedMeshes.splice(selectedIdx, 1); entities.splice(selectedIdx, 1);
+            selectedIdx = -1; document.getElementById('prop-panel').style.display = 'none';
+            updateEntityList(); updateStats();
+        };
+
+        function updateEntityList() {
+            const list = document.getElementById('entity-list');
+            document.getElementById('entity-count').textContent = entities.length;
+            list.innerHTML = entities.map((e, i) => `<div class="entity-item${i === selectedIdx ? ' selected' : ''}" onclick="window.selectEnt(${i})">${e.name}<span style="color:var(--text2)">${e.faction || ''}</span></div>`).join('');
+        }
+        window.selectEnt = function (i) { selectEntity(i) };
+
+        // ═══════════════════════════════════════════════════
+        // EXPORT / IMPORT
+        // ═══════════════════════════════════════════════════
+        window.exportScene = function () {
+            const s = {
+                name: document.getElementById('map-name').value, version: 2,
+                terrain: { gridSize, heightScale, seed, tileSize: 500 / gridSize, heights: Array.from(heights) },
+                entities: entities.map(e => ({ type: e.type, faction: e.faction, x: e.x, y: e.y, z: e.z, rotation: e.rotation, scale: e.scale, name: e.name })),
+                camera: { position: [camera.position.x, camera.position.y, camera.position.z], target: [controls.target.x, controls.target.y, controls.target.z] }
+            };
+            const json = JSON.stringify(s);
+            const blob = new Blob([json], { type: 'application/json' });
+            const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+            a.download = `${s.name.replace(/\s+/g, '_').toLowerCase()}_3d.json`; a.click();
+        };
+
+        window.loadScene = function () { document.getElementById('file-input').click() };
+        window.handleFileLoad = function (e) {
+            const f = e.target.files[0]; if (!f) return;
+            const r = new FileReader();
+            r.onload = ev => {
+                try {
+                    const s = JSON.parse(ev.target.result);
+                    document.getElementById('map-name').value = s.name || 'Loaded';
+                    if (s.terrain?.heights) {
+                        gridSize = s.terrain.gridSize || 128; heightScale = s.terrain.heightScale || 25;
+                        heights = new Float32Array(s.terrain.heights);
+                        buildTerrainMesh(500 / gridSize, 250);
+                    }
+                    // Clear old entities
+                    placedMeshes.forEach(m => scene.remove(m)); placedMeshes = []; entities = [];
+                    (s.entities || []).forEach(ent => { entities.push(ent) });
+                    updateEntityList(); updateStats();
+                } catch (err) { alert('Load failed: ' + err.message) }
+            }; r.readAsText(f);
+        };
+
+        window.generateNewMap = function () { generateTerrain() };
+
+        // ═══════════════════════════════════════════════════
+        // MISC
+        // ═══════════════════════════════════════════════════
+        function onResize() {
+            const vp = document.getElementById('viewport');
+            camera.aspect = vp.clientWidth / vp.clientHeight; camera.updateProjectionMatrix();
+            renderer.setSize(vp.clientWidth, vp.clientHeight);
+        }
+
+        function onKeyDown(e) {
+            if (e.target.tagName === 'INPUT') return;
+            if (e.key === 'Delete') window.deleteSelected();
+            if (e.key === 'Escape') { window.setTool('orbit'); selectedIdx = -1; updateEntityList() }
+            if (e.key === '1') window.setTool('orbit'); if (e.key === '2') window.setTool('select');
+            if (e.key === '3') window.setTool('raise'); if (e.key === '4') window.setTool('lower');
+            if (e.key === '5') window.setTool('smooth'); if (e.key === '6') window.setTool('flatten');
+            if (e.key === '7') window.setTool('paint'); if (e.key === '8') window.setTool('place');
+        }
+
+        function updateStats() {
+            const tris = terrainGeo ? (gridSize - 1) * (gridSize - 1) * 2 : 0;
+            const entTris = placedMeshes.reduce((s, m) => s + (m.geometry?.index?.count || 0) / 3, 0);
+            document.getElementById('stats').innerHTML = `Grid: ${gridSize}×${gridSize}<br>Terrain tris: ${tris.toLocaleString()}<br>Entity tris: ${entTris.toLocaleString()}<br>Entities: ${entities.length}<br>Total verts: ${(gridSize * gridSize).toLocaleString()}`;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+            frameCount++;
+            const now = performance.now();
+            if (now - lastFpsTime > 1000) {
+                document.getElementById('status-fps').textContent = `FPS: ${frameCount}`;
+                frameCount = 0; lastFpsTime = now;
+            }
+        }
+
+        init();
+    </script>
+</body>
+
+</html>

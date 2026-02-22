@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <meta charset="utf-8">
+  <title>Ship Model Viewer</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background: #1a1a2e;
+      font-family: 'Segoe UI', sans-serif;
+      color: #e0e0e0;
+      overflow: hidden;
+    }
+
+    #container {
+      width: 100vw;
+      height: 100vh;
+      position: relative;
+    }
+
+    canvas {
+      display: block;
+    }
+
+    #controls {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .btn {
+      padding: 10px 20px;
+      border: 2px solid #4a9eff;
+      background: rgba(26, 26, 46, 0.9);
+      color: #8ec8ff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: 8px;
+      transition: all 0.2s;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    .btn:hover {
+      background: #4a9eff;
+      color: #fff;
+    }
+
+    .btn.active {
+      background: #4a9eff;
+      color: #fff;
+      box-shadow: 0 0 15px rgba(74, 158, 255, 0.5);
+    }
+
+    #info {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(26, 26, 46, 0.85);
+      padding: 12px 24px;
+      border-radius: 8px;
+      border: 1px solid #4a9eff33;
+      font-size: 13px;
+      text-align: center;
+    }
+
+    #title {
+      position: absolute;
+      top: 70px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 24px;
+      font-weight: 700;
+      color: #4a9eff;
+      text-shadow: 0 0 20px rgba(74, 158, 255, 0.3);
+      white-space: nowrap;
+    }
+
+    #loading {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 18px;
+      color: #4a9eff;
+      display: none;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="container">
+    <div id="controls">
+      <button class="btn active" data-ship="battleship">Battleship</button>
+      <button class="btn" data-ship="cruiser">Cruiser</button>
+      <button class="btn" data-ship="destroyer">Destroyer</button>
+      <button class="btn" data-ship="carrier">Carrier</button>
+      <button class="btn" data-ship="submarine">Submarine</button>
+      <button class="btn" data-ship="torpedo_boat">Torpedo Boat</button>
+    </div>
+    <div id="title">Battleship (Bismarck)</div>
+    <div id="loading">Loading model...</div>
+    <div id="info">🖱️ Left-drag: Rotate | Scroll: Zoom | Right-drag: Pan</div>
+  </div>
+
+  <script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    console.log('Initializing viewer...');
+
+    const container = document.getElementById('container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1a2a3a);
+
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 10000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.5;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 1.0;
+
+    // Key light (warm sun)
+    const keyLight = new THREE.DirectionalLight(0xffeedd, 5);
+    keyLight.position.set(200, 300, 100);
+    scene.add(keyLight);
+
+    // Fill light (cool)
+    const fillLight = new THREE.DirectionalLight(0xaaccff, 2);
+    fillLight.position.set(-200, 100, -50);
+    scene.add(fillLight);
+
+    // Rim light
+    const rimLight = new THREE.DirectionalLight(0xffffff, 2);
+    rimLight.position.set(0, 50, -300);
+    scene.add(rimLight);
+
+    // Ambient
+    scene.add(new THREE.AmbientLight(0x446688, 1.5));
+
+    // Water plane
+    const waterGeo = new THREE.PlaneGeometry(5000, 5000);
+    const waterMat = new THREE.MeshStandardMaterial({
+      color: 0x0a3050, metalness: 0.4, roughness: 0.5, transparent: true, opacity: 0.9
+    });
+    const water = new THREE.Mesh(waterGeo, waterMat);
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = -1;
+    scene.add(water);
+
+    const loader = new GLTFLoader();
+    let currentModel = null;
+    const modelDir = '/src/Games/MaritimeGame/Assets/Models/';
+
+    const shipNames = {
+      battleship: 'Battleship (Bismarck)',
+      cruiser: 'Cruiser (Admiral Hipper)',
+      destroyer: 'Destroyer (Fletcher)',
+      carrier: 'Aircraft Carrier (Essex)',
+      submarine: 'Submarine (Type VIIC)',
+      torpedo_boat: 'Torpedo Boat (S-100)'
+    };
+
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0x6a7078, metalness: 0.65, roughness: 0.4
+    });
+
+    function loadShip(type) {
+      console.log('Loading ship:', type);
+      document.getElementById('title').textContent = shipNames[type] || type;
+      document.getElementById('loading').style.display = 'block';
+
+      // Update button states
+      document.querySelectorAll('.btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.ship === type);
+      });
+
+      // Remove old model
+      if (currentModel) {
+        scene.remove(currentModel);
+        currentModel = null;
+      }
+
+      const path = modelDir + 'ship_' + type + '.glb';
+      console.log('Fetching:', path);
+
+      loader.load(
+        path,
+        (gltf) => {
+          console.log('Model loaded!', gltf);
+          currentModel = gltf.scene;
+
+          // Apply steel material to all meshes
+          currentModel.traverse(child => {
+            if (child.isMesh) {
+              child.material = steelMat;
+            }
+          });
+
+          scene.add(currentModel);
+
+          // Fit camera to model
+          const box = new THREE.Box3().setFromObject(currentModel);
+          const size = box.getSize(new THREE.Vector3());
+          const center = box.getCenter(new THREE.Vector3());
+          const maxDim = Math.max(size.x, size.y, size.z);
+
+          console.log('Model size:', size.x.toFixed(1), size.y.toFixed(1), size.z.toFixed(1));
+
+          controls.target.copy(center);
+          camera.position.set(
+            center.x + maxDim * 0.55,
+            center.y + maxDim * 0.08,
+            center.z + maxDim * 0.45
+          );
+          camera.lookAt(center);
+          controls.update();
+
+          document.getElementById('loading').style.display = 'none';
+        },
+        (progress) => {
+          console.log('Loading progress:', (progress.loaded / (progress.total || 1) * 100).toFixed(0) + '%');
+        },
+        (error) => {
+          console.error('Failed to load model:', error);
+          document.getElementById('loading').textContent = 'Error loading model!';
+        }
+      );
+    }
+
+    // Button click handlers
+    document.querySelectorAll('.btn').forEach(btn => {
+      btn.addEventListener('click', () => loadShip(btn.dataset.ship));
+    });
+
+    // Animation loop
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    // Resize handler
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Load default ship
+    console.log('Starting initial load...');
+    loadShip('battleship');
+  </script>
+</body>
+
+</html>

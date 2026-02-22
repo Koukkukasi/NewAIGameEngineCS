@@ -1,20 +1,18 @@
   Determining projects to restore...
   All projects are up-to-date for restore.
   Shared -> C:\Users\ilmiv\NewAIGameEngineC#\src\Shared\bin\Debug\net10.0\Shared.dll
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_cameraSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_renderSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(43,50): error CS1061: 'IWindow' does not contain a definition for 'InputContext' and no accessible extension method 'InputContext' accepting a first argument of type 'IWindow' could be found (are you missing a using directive or an assembly reference?) [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(40,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\GeminiLiveService.cs(65,24): error CS0117: 'GameEngine' does not contain a definition for 'Instance' [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\GeminiLiveService.cs(65,46): error CS0246: The type or namespace name 'OpenGLRenderer' could not be found (are you missing a using directive or an assembly reference?) [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\GeminiLiveService.cs(67,36): error CS0103: The name 'meshId' does not exist in the current context [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
 
 Build FAILED.
 
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_cameraSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_renderSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(28,12): warning CS8618: Non-nullable field '_physicsSystem' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(43,50): error CS1061: 'IWindow' does not contain a definition for 'InputContext' and no accessible extension method 'InputContext' accepting a first argument of type 'IWindow' could be found (are you missing a using directive or an assembly reference?) [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
-    4 Warning(s)
-    1 Error(s)
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\GameEngine.cs(40,12): warning CS8618: Non-nullable field '_world' must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring the field as nullable. [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\GeminiLiveService.cs(65,24): error CS0117: 'GameEngine' does not contain a definition for 'Instance' [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\GeminiLiveService.cs(65,46): error CS0246: The type or namespace name 'OpenGLRenderer' could not be found (are you missing a using directive or an assembly reference?) [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Services\GeminiLiveService.cs(67,36): error CS0103: The name 'meshId' does not exist in the current context [C:\Users\ilmiv\NewAIGameEngineC#\src\Engine\Engine.csproj]
+    1 Warning(s)
+    3 Error(s)
 
-Time Elapsed 00:00:01.23
+Time Elapsed 00:00:04.40

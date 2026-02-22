@@ -9,6 +9,8 @@ public partial struct Camera
     public float FieldOfView; // Degrees
     public float NearPlane;
     public float FarPlane;
+    public float Yaw;   // Degrees
+    public float Pitch; // Degrees
     
     // We store matrices here so the Renderer system can read them easily
     [MemoryPackIgnore] public Matrix4x4 ViewMatrix;
@@ -19,6 +21,8 @@ public partial struct Camera
         FieldOfView = fov;
         NearPlane = near;
         FarPlane = far;
+        Yaw = -90f; // Default looking forward
+        Pitch = 0f;
         ViewMatrix = Matrix4x4.Identity;
         ProjectionMatrix = Matrix4x4.Identity;
     }

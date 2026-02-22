@@ -21,9 +21,6 @@ public static class PhysicsShapeLoader
         // Bepu 2.x ConvexHull creation requires 4 args (points, pool, out center, out hull)
         ConvexHullHelper.CreateShape(points, pool, out var center, out var hull);
         
-        // Note: The 'center' tells us how the hull is offset from the vertices. 
-        // For now we assume the mesh is already centered, but in the future we might need this.
-        
         // Clean up temporary buffer
         pool.Return(ref points);
         

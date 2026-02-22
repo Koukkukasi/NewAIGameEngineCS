@@ -2,6 +2,7 @@ using Arch.Core;
 using Shared.Components;
 using Silk.NET.Input;
 using Engine.Physics;
+using Engine.Core; // For AntigravityCore
 using System.Numerics;
 
 namespace Engine.ECS.Systems;
@@ -11,6 +12,7 @@ public class LivePromptSystem : ISystem
     private World _world;
     private IInputContext _input;
     private AntigravityFactory _factory;
+    private AntigravityCore _brain;
     private RenderSystem _renderSystem;
     private bool _isPrompting = false;
 
@@ -20,6 +22,7 @@ public class LivePromptSystem : ISystem
         _input = input;
         _renderSystem = renderSystem;
         _factory = new AntigravityFactory();
+        _brain = new AntigravityCore();
     }
 
     public void Update(float dt)
@@ -37,34 +40,71 @@ public class LivePromptSystem : ISystem
     private async Task HandlePromptAsync()
     {
         Console.Beep();
-        Console.WriteLine("\n[!!!] PROMPT MODE ACTIVE - SWITCH TO CONSOLE WINDOW [!!!]");
-        Console.WriteLine("Type your asset request (e.g. 'sharp spike', 'pillar'):");
+        Console.WriteLine("\n[ANTIGRAVITY] Live Link Active. Please type your intent in the terminal...");
+        
+        // Simulating the "User types" step
+        Console.Write("> ");
         string? prompt = Console.ReadLine();
 
         if (!string.IsNullOrEmpty(prompt))
         {
-            string? assetPath = await _factory.GenerateAssetAsync(prompt);
-            if (assetPath != null)
+            // 1. The Brain Thinks
+            var intent = _brain.ProcessIntent(prompt);
+
+            if (intent.Action == "CREATE_OBJECT")
             {
-                // Hot-Reload the "live" mesh slot
-                _renderSystem.ReloadMesh("live", assetPath);
+                // 2. The Factory Manufactures
+                string? assetPath = await _factory.ManufactureAssetAsync(intent);
+                
+                if (assetPath != null)
+                {
+                    // 3. The Delivery
+                    Console.WriteLine("[System] Reloading Render Engine Assets...");
+                    _renderSystem.ReloadMesh("live", assetPath);
 
-                // Determine color from prompt
-                Vector4 color = new Vector4(0.8f, 0.2f, 0.8f, 1.0f); // default purple
-                if (prompt.ToLower().Contains("red")) color = new Vector4(1, 0, 0, 1);
-                if (prompt.ToLower().Contains("blue")) color = new Vector4(0, 0, 1, 1);
-                if (prompt.ToLower().Contains("green")) color = new Vector4(0, 1, 0, 1);
+                    // Determine color for the Engine's Renderer (Tint)
+                    Vector4 color = new Vector4(1, 1, 1, 1); // Default to white (let texture/material show)
+                    string c = intent.Parameters.GetValueOrDefault("Color", "Gray");
+                    
+                    if (c == "Red") color = new Vector4(1, 0, 0, 1);
+                    if (c == "Blue") color = new Vector4(0, 0, 1, 1);
+                    if (c == "Green") color = new Vector4(0, 1, 0, 1);
+                    if (c == "Gold") color = new Vector4(1, 0.8f, 0.2f, 1);
 
-                // Spawn a new physical entity with this mesh
-                _world.Create(
-                    new Transform(new Vector3(0, 15, 0)) { Scale = Vector3.One },
-                    new MeshRenderer("live") { Color = color },
-                    new RigidBody(BodyType.Dynamic, 2.0f),
-                    new Collider(ColliderType.ConvexHull, Vector3.One, "live_output.glb")
-                );
+                    // Parse Count
+                    int count = 1;
+                    if (int.TryParse(intent.Parameters.GetValueOrDefault("Count", "1"), out int parsedCount))
+                        count = parsedCount;
+
+                    Console.WriteLine($"[System] Initiating Mass Production: {count} Units.");
+
+                    var random = new Random();
+
+                    lock (_world)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            // Random Scatter (Cluster Drop)
+                            float offsetX = (float)(random.NextDouble() * 10 - 5); // -5 to 5
+                            float offsetZ = (float)(random.NextDouble() * 10 - 5); // -5 to 5
+                            float offsetY = i * 2.5f; // Vertical stack spacing
+
+                            // Spawn entity
+                            _world.Create(
+                                new Transform(new Vector3(offsetX, 15 + offsetY, offsetZ)) { Scale = Vector3.One },
+                                new MeshRenderer("live") { Color = color },
+                                new RigidBody(BodyType.Dynamic, 2.0f),
+                                new Collider(ColliderType.ConvexHull, Vector3.One, "live_output.glb")
+                            );
+                        }
+                    }
+                     
+                    Console.WriteLine($"[System] Batch Complete. {count} Entities Spawned in Simulation.");
+                }
             }
         }
         
+        Console.WriteLine("\n[System] Protocol Complete. Returning to Flight Control.");
         _isPrompting = false;
     }
 }

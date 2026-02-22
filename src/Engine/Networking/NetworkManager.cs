@@ -1,119 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.IO;
 using System.Net;
-using LiteNetLib;
-using LiteNetLib.Utils;
-using Shared.Networking;
-using MemoryPack;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Shared;
 
 namespace Engine.Networking;
 
-public class NetworkManager
+public struct NetworkCommand
 {
-    private NetManager _netManager;
-    private EventBasedNetListener _listener;
+    public int ClientId;
+    public AICommand Command;
+    public string RawMessage;
+}
+
+public static class NetworkManager
+{
+    private static ConcurrentQueue<NetworkCommand> _commandQueue = new();
+    private static TcpListener? _listener;
+    private static ConcurrentDictionary<int, StreamWriter> _clients = new();
+    private static int _nextClientId = 0;
+    private static bool _isRunning;
+    private static readonly object _lock = new();
     
-    public bool IsServer { get; private set; }
-    public bool IsRunning => _netManager != null && _netManager.IsRunning;
-    public NetPeer? Peer => _netManager?.FirstPeer;
-
-    public event Action<NetPeer>? OnConnected;
-    public event Action<NetPeer, LoginPacket>? OnLoginReceived;
-    public event Action<NetPeer, PlayerInputPacket>? OnInputReceived;
-    public event Action<GameStatePacket>? OnGameStateReceived;
-
-    public NetworkManager(bool isServer)
+    private static readonly JsonSerializerOptions _jsonOptions = new JsonSerializerOptions
     {
-        IsServer = isServer;
-        _listener = new EventBasedNetListener();
-        _netManager = new NetManager(_listener);
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        IncludeFields = true,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+    };
+
+    public static void StartServer(int port)
+    {
+        if (_isRunning) return; // RESTORED SAFETY 🛡️
         
-        _listener.NetworkReceiveEvent += OnNetworkReceive;
-        // EndPoint might not be directly exposed as a property in this version, using ToString() usually gives the address
-        _listener.PeerConnectedEvent += (peer) => 
+        _isRunning = true;
+        try 
         {
-             Console.WriteLine($"Peer Connected: {peer}");
-             OnConnected?.Invoke(peer);
-        };
-        _listener.ConnectionRequestEvent += request => request.AcceptIfKey("SomeKey"); // Accepting specific key for now
-    }
-
-    public void Start(int port)
-    {
-        _netManager.Start(port);
-        Console.WriteLine($"NetworkManager started on port {port}");
-    }
-
-    public void Connect(string ip, int port, string key)
-    {
-        _netManager.Start();
-        _netManager.Connect(ip, port, key);
-    }
-
-    public void Poll()
-    {
-        _netManager.PollEvents();
-    }
-
-    public void Send<T>(NetPeer peer, T packet, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
-    {
-        byte[] data = MemoryPackSerializer.Serialize(packet);
-        
-        // Simple header: Type (byte) + Payload
-        var type = GetPacketType(packet);
-        var writer = new NetDataWriter();
-        writer.Put((byte)type);
-        writer.Put(data);
-        
-        peer.Send(writer, method);
-    }
-    
-    // Broadcast for Server
-    public void Broadcast<T>(T packet, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
-    {
-        if (!IsServer) return;
-        
-        byte[] data = MemoryPackSerializer.Serialize(packet);
-        var type = GetPacketType(packet);
-        var writer = new NetDataWriter();
-        writer.Put((byte)type);
-        writer.Put(data);
-        
-        _netManager.SendToAll(writer, method);
-    }
-
-    private void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channel, DeliveryMethod method)
-    {
-        if (reader.AvailableBytes == 0) return;
-
-        PacketType type = (PacketType)reader.GetByte();
-        byte[] data = reader.GetRemainingBytes();
-
-        switch (type)
+            _listener = new TcpListener(IPAddress.Any, port);
+            
+            // FIX: Increase Buffer Size to 512KB to handle massive maps
+            _listener.Server.ReceiveBufferSize = 512 * 1024; 
+            _listener.Server.SendBufferSize = 512 * 1024;
+            
+            _listener.Start();
+            
+            Task.Run(() => AcceptLoop());
+            Console.WriteLine($"[Network] Multi-Client Server started on port {port}");
+        }
+        catch (Exception ex)
         {
-            case PacketType.Login:
-                var login = MemoryPackSerializer.Deserialize<LoginPacket>(data);
-                if (login != null) OnLoginReceived?.Invoke(peer, login);
-                break;
-            case PacketType.PlayerInput:
-                var input = MemoryPackSerializer.Deserialize<PlayerInputPacket>(data);
-                if (input != null) OnInputReceived?.Invoke(peer, input);
-                break;
-            case PacketType.GameState:
-                var state = MemoryPackSerializer.Deserialize<GameStatePacket>(data);
-                if (state != null) OnGameStateReceived?.Invoke(state);
-                break;
+            Console.WriteLine($"[CRITICAL WARNING] Network Server failed to start on port {port}: {ex.Message}");
+            Console.WriteLine("[Network] AI Brains may not be able to connect! Check for zombie 'Game.exe' processes.");
+            _isRunning = false;
         }
     }
 
-    private PacketType GetPacketType<T>(T packet)
+    private static async Task AcceptLoop()
     {
-        if (packet is LoginPacket) return PacketType.Login;
-        if (packet is PlayerInputPacket) return PacketType.PlayerInput;
-        if (packet is GameStatePacket) return PacketType.GameState;
-        return PacketType.Login; // Fallback/Error
+        while (_isRunning && _listener != null)
+        {
+            try
+            {
+                var client = await _listener.AcceptTcpClientAsync();
+                
+                Console.WriteLine($"[Network] Socket connected: {client.Client.RemoteEndPoint}. Waiting for IDENTITY handshake...");
+                _ = Task.Run(() => HandleClient(client));
+            }
+            catch (Exception ex)
+            {
+                if (_isRunning) Console.WriteLine($"[Network] Accept Error: {ex.Message}");
+            }
+        }
     }
 
-    public void Stop()
+    public static IEnumerable<int> GetConnectedClientIds() => _clients.Keys;
+
+    private static async Task HandleClient(TcpClient client)
     {
-        _netManager.Stop();
+        client.ReceiveBufferSize = 512 * 1024;
+        client.SendBufferSize = 512 * 1024;
+
+        using (client)
+        {
+            int clientId = -1;
+            try
+            {
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream);
+                // Large buffer to handle JSON payloads (default is 1024 which truncates!) 🛡️
+                var writer = new StreamWriter(stream, bufferSize: 65536) { AutoFlush = true };
+                
+                // 1. IDENTITY HANDSHAKE 🤝
+                var handshake = await reader.ReadLineAsync();
+                if (handshake == null) return;
+
+                if (handshake.StartsWith("IDENTITY RED")) clientId = 0;
+                else if (handshake.StartsWith("IDENTITY BLUE")) clientId = 1;
+                else
+                {
+                    lock (_lock)
+                    {
+                        clientId = 2;
+                        while (_clients.ContainsKey(clientId)) clientId++;
+                    }
+                }
+
+                // If already taken, kick the old one (clean takeover) 🔄
+                if (_clients.TryGetValue(clientId, out var oldWriter))
+                {
+                    Console.WriteLine($"[Network] ID {clientId} taken by new connection. Kicking old client.");
+                    try { oldWriter.WriteLine("REPLACED"); oldWriter.Dispose(); } catch { }
+                    _clients.TryRemove(clientId, out _);
+                }
+
+                _clients.TryAdd(clientId, writer);
+                Console.WriteLine($"[Network] Client identified as {handshake.Replace("IDENTITY ", "")} (ID {clientId})");
+
+                while (client.Connected && _isRunning)
+                {
+                    var line = await reader.ReadLineAsync();
+                    if (line == null) break;
+
+                    try
+                    {
+                        AICommand? cmd = null;
+                        if (line.Trim().StartsWith("{"))
+                        {
+                            cmd = JsonSerializer.Deserialize<AICommand>(line, _jsonOptions);
+                        }
+
+                        // Always enqueue as a raw message for the Brain (AntigravityCore) to see 🧠
+                        _commandQueue.Enqueue(new NetworkCommand 
+                        { 
+                            ClientId = clientId, 
+                            Command = cmd ?? new AICommand(),
+                            RawMessage = line
+                        });
+                    }
+                    catch { /* Ignore parse errors, still send as raw */ }
+                }
+            }
+            catch (Exception ex)
+            {
+                if (clientId >= 0) Console.WriteLine($"[Network] Client {clientId} Error: {ex.Message}");
+            }
+            finally
+            {
+                if (clientId >= 0)
+                {
+                    _clients.TryRemove(clientId, out _);
+                    Console.WriteLine($"[Network] Client {clientId} Disconnected");
+                }
+            }
+        }
+    }
+
+    public static NetworkCommand? GetNextCommand()
+    {
+        if (_commandQueue.TryDequeue(out var cmd)) return cmd;
+        return null;
+    }
+
+    public static void BroadcastState(EngineState state)
+    {
+        var json = JsonSerializer.Serialize(state, _jsonOptions);
+        foreach (var writer in _clients.Values)
+        {
+            try { writer.WriteLine(json); } catch { }
+        }
+    }
+
+    public static void SendStateToClient(int clientId, EngineState state)
+    {
+        if (_clients.TryGetValue(clientId, out var writer))
+        {
+            Task.Run(() => 
+            {
+                try
+                {
+                    var json = JsonSerializer.Serialize(state, _jsonOptions);
+                    writer.WriteLine(json);
+                }
+                catch (Exception ex)
+                {
+                    // Client disconnected or buffer overflow
+                }
+            });
+        }
+    }
+
+    public static void SendMessageToClient(int clientId, string message)
+    {
+        if (_clients.TryGetValue(clientId, out var writer))
+        {
+            try { writer.WriteLine(message); } catch { }
+        }
+    }
+
+    public static void Stop()
+    {
+        _isRunning = false;
+        _listener?.Stop();
+        foreach (var writer in _clients.Values)
+        {
+            try { writer.Dispose(); } catch { }
+        }
+        _clients.Clear();
     }
 }
+
