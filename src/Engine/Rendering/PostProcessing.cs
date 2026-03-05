@@ -27,13 +27,14 @@ public class PostProcessing : IDisposable
     // Screen quad VAO
     private uint _quadVao, _quadVbo;
     
-    // Settings
+    // Settings — defaults tuned to prevent over-brightness (see regression tests)
     public bool BloomEnabled { get; set; } = true;
-    public float BloomThreshold { get; set; } = 0.8f;
-    public float BloomIntensity { get; set; } = 1.2f;
-    public int BloomPasses { get; set; } = 5;
+    public float BloomThreshold { get; set; } = 1.0f;
+    public float BloomIntensity { get; set; } = 0.35f;
+    public int BloomPasses { get; set; } = 4;
     public float Exposure { get; set; } = 1.0f;
     public float Gamma { get; set; } = 2.2f;
+    public float VignetteStrength { get; set; } = 0.25f;
     
     private int _width, _height;
     private bool _initialized;
@@ -179,7 +180,7 @@ public class PostProcessing : IDisposable
         
         _bloomBlurShader = CompileShader(bloomExtractVert, blurFrag);
         
-        // Final tonemap + bloom combine shader
+        // Final tonemap + bloom combine shader with vignette
         string tonemapFrag = @"
             #version 330 core
             in vec2 TexCoords;
@@ -190,6 +191,7 @@ public class PostProcessing : IDisposable
             uniform float exposure;
             uniform float gamma;
             uniform bool bloomEnabled;
+            uniform float vignetteStrength;
             void main() {
                 vec3 hdrColor = texture(scene, TexCoords).rgb;
                 vec3 bloomColor = texture(bloomBlur, TexCoords).rgb;
@@ -202,6 +204,12 @@ public class PostProcessing : IDisposable
                 
                 // Gamma correction
                 mapped = pow(mapped, vec3(1.0 / gamma));
+                
+                // Vignette — darken edges for cinematic feel
+                vec2 uv = TexCoords * 2.0 - 1.0;
+                float vignette = 1.0 - dot(uv, uv) * vignetteStrength;
+                vignette = clamp(vignette, 0.0, 1.0);
+                mapped *= vignette;
                 
                 FragColor = vec4(mapped, 1.0);
             }";
@@ -331,6 +339,7 @@ public class PostProcessing : IDisposable
         _gl.Uniform1(_gl.GetUniformLocation(_tonemapShader, "exposure"), Exposure);
         _gl.Uniform1(_gl.GetUniformLocation(_tonemapShader, "gamma"), Gamma);
         _gl.Uniform1(_gl.GetUniformLocation(_tonemapShader, "bloomEnabled"), BloomEnabled ? 1 : 0);
+        _gl.Uniform1(_gl.GetUniformLocation(_tonemapShader, "vignetteStrength"), VignetteStrength);
         
         _gl.ActiveTexture(TextureUnit.Texture0);
         _gl.BindTexture(TextureTarget.Texture2D, _hdrColorTexture);
@@ -354,8 +363,14 @@ public class PostProcessing : IDisposable
         _width = width;
         _height = height;
         
-        // Recreate framebuffers at new size
-        Dispose();
+        // Only recreate framebuffer textures — keep shaders and quad intact
+        _gl.DeleteFramebuffer(_hdrFramebuffer);
+        _gl.DeleteTexture(_hdrColorTexture);
+        _gl.DeleteRenderbuffer(_hdrDepthRenderbuffer);
+        _gl.DeleteFramebuffer(_bloomPingPongFbo0);
+        _gl.DeleteFramebuffer(_bloomPingPongFbo1);
+        _gl.DeleteTexture(_bloomPingPongTex0);
+        _gl.DeleteTexture(_bloomPingPongTex1);
         CreateFramebuffers();
     }
     

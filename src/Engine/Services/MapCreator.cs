@@ -23,10 +23,23 @@ public static class MapCreator
     public static Vector3 P1Start { get; private set; }
     public static Vector3 P2Start { get; private set; }
 
+    // Room data for room-based enemy spawning 🏠
+    public static List<(int X, int Z, int W, int H)> RoomBounds { get; private set; } = new();
+    public static List<Vector3> RoomCenters { get; private set; } = new();
+    
+    // Per-tile room grid: true = inside a room, false = corridor/wall
+    private static bool[,] _roomGrid = new bool[0,0];
+    public static bool[,] RoomGrid => _roomGrid;
+    public static bool IsRoomTile(int x, int z) => x >= 0 && x < Width && z >= 0 && z < Height && _roomGrid[x, z];
+    public static void MarkRoomTile(int x, int z) { if (x >= 0 && x < Width && z >= 0 && z < Height) _roomGrid[x, z] = true; }
+
     public static void InitializeEmptyMap(int w, int h)
     {
         _mapData = new int[w, h];
         _heightData = new float[w, h];
+        _roomGrid = new bool[w, h];
+        RoomBounds.Clear();
+        RoomCenters.Clear();
     }
 
     public static void SetTileSize(float size)
@@ -150,6 +163,51 @@ public static class MapCreator
             new Shared.Components.Transform(pos + Vector3.UnitY * 2.5f), 
             new Shared.Components.FloatingText(labelTxt, pos + Vector3.UnitY * 2.5f, chestColor, 9999f), 
             new Shared.Components.Floating(pos.Y + 2.5f, 0.2f, 2.5f, 0.8f)
+        );
+    }
+    
+    /// <summary>
+    /// 🔫 Spawn a weapon pickup at position — Borderlands-style loot drop!
+    /// Creates a Loot entity with WeaponUpgrade type and a colored floating label.
+    /// </summary>
+    public static void SpawnWeaponDrop(GameEngine engine, Vector3 pos)
+    {
+        // 🎲 BORDERLANDS RARITY ROLL! 
+        var weapon = Shared.Components.WeaponTier.GenerateRandom(tier: 1);
+        
+        // Scale by rarity (Legendary = BIG and shiny!)
+        float dropScale = weapon.Rarity switch {
+            Shared.Components.WeaponRarity.Legendary => 3.0f,
+            Shared.Components.WeaponRarity.Epic      => 2.5f,
+            Shared.Components.WeaponRarity.Rare      => 2.0f,
+            Shared.Components.WeaponRarity.Uncommon  => 1.8f,
+            _ => 1.5f
+        };
+        
+        // Encode weapon type + rarity in Loot value for PickupSystem to decode
+        float encodedValue = (float)weapon.Type + (float)weapon.Rarity * 100f;
+        
+        // Create pickup entity with rarity color!
+        engine.World.Create(
+            new Shared.Components.Transform(pos) { Scale = new Vector3(dropScale) },
+            new Shared.Components.MeshRenderer("cube") { Color = weapon.RarityColor },
+            new Shared.Components.Floating(pos.Y, 0.3f, 2.0f, 1.2f),
+            new Shared.Components.Loot(Shared.Components.LootType.WeaponUpgrade, encodedValue)
+        );
+        
+        // Rarity-colored floating name label
+        string rarityEmoji = weapon.Rarity switch {
+            Shared.Components.WeaponRarity.Legendary => "⭐",
+            Shared.Components.WeaponRarity.Epic      => "💎",
+            Shared.Components.WeaponRarity.Rare      => "💠",
+            _ => "🔫"
+        };
+        string label = $"{rarityEmoji} {weapon.DisplayName}";
+        
+        engine.World.Create(
+            new Shared.Components.Transform(pos + Vector3.UnitY * 2.0f),
+            new Shared.Components.FloatingText(label, pos + Vector3.UnitY * 2.0f, weapon.RarityColor, 9999f),
+            new Shared.Components.Floating(pos.Y + 2.0f, 0.2f, 2.0f, 1.2f)
         );
     }
 }

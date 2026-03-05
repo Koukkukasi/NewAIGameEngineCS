@@ -166,6 +166,43 @@ public class FrustumCuller
         return IsVisible(position, radius);
     }
     
+    /// <summary>
+    /// Batch cull multiple entities at once using SIMD-accelerated dot products.
+    /// Results array will be true for visible entities, false for culled. ⚡
+    /// </summary>
+    public void BatchCull(ReadOnlySpan<Vector3> centers, ReadOnlySpan<float> radii, Span<bool> results)
+    {
+        if (centers.Length != results.Length || centers.Length != radii.Length) return;
+        
+        // For each frustum plane, batch-compute signed distances
+        Span<float> dots = stackalloc float[centers.Length];
+        
+        // Start with all visible
+        for (int i = 0; i < results.Length; i++) results[i] = true;
+        
+        for (int p = 0; p < 6; p++)
+        {
+            var plane = _planes[p];
+            
+            // Batch dot product: plane.Normal · center[i]
+            Performance.SimdMath.BatchDotProduct(plane.Normal, centers, dots);
+            
+            // Check each entity against this plane
+            for (int i = 0; i < centers.Length; i++)
+            {
+                if (!results[i]) continue; // Already culled
+                float d = dots[i] + plane.D;
+                if (d + radii[i] < 0)
+                {
+                    results[i] = false;
+                    CulledCount++;
+                }
+            }
+        }
+        
+        TestedCount += centers.Length;
+    }
+
     private static Plane NormalizePlane(Plane plane)
     {
         float length = plane.Normal.Length();

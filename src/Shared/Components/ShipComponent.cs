@@ -48,6 +48,29 @@ namespace Shared.Components
     }
 
     /// <summary>
+    /// Submarine depth state — drives SubmarineSystem AI
+    /// </summary>
+    public enum SubmarineState
+    {
+        Surfaced,       // Fully visible, can fire deck gun
+        PeriscopeDepth, // Semi-visible (alpha=0.3), can fire torpedoes
+        Submerged,      // Invisible to surface ships, cannot fire
+        CrashDiving,    // Transition: surface → submerged (fast)
+        Surfacing       // Transition: submerged → periscope depth
+    }
+
+    /// <summary>
+    /// Torpedo boat attack phase — drives TorpedoBoatSystem AI
+    /// </summary>
+    public enum TorpedoBoatState
+    {
+        Patrolling,     // Orbiting fleet, waiting for target
+        Approaching,    // High-speed run toward target
+        Launching,      // Firing torpedo salvo
+        Retreating      // Zigzag retreat with smoke screen
+    }
+
+    /// <summary>
     /// Chain of command rank — Admiral → Squadron Leader → Captain
     /// </summary>
     public enum CommandRank
@@ -82,11 +105,18 @@ namespace Shared.Components
         public bool IsDeployingSmoke;
         public float SmokeCooldown;
         public float SmokeDuration;
+        public float SmokeTimer;      // Elapsed time deploying smoke (auto-disables at 15s)
 
         // --- 🌊 SUBMARINE STEALTH ---
         public bool IsSubmerged;      // Currently underwater
         public float SubmergeTimer;   // Time until re-submerge (0 = submerged)
         public float SubmergedAlpha;  // Render opacity (0.15 = ghostly, 1.0 = surfaced)
+        public SubmarineState SubState;     // Current depth state (SubmarineSystem)
+        public int TorpedoesRemaining;      // Torpedo ammo (subs: 6, TB: 4)
+
+        // --- 🚤 TORPEDO BOAT ---
+        public TorpedoBoatState TBState;    // Current attack phase
+        public float AttackCooldown;        // Seconds until next attack run
 
         // --- 💀 SINKING SEQUENCE ---
         public bool IsSinking;        // Ship is currently sinking (dead, playing animation)
@@ -99,6 +129,13 @@ namespace Shared.Components
 
         // --- 📊 FLEET MORALE ---
         public float Morale;          // 0-100%, affects accuracy + speed
+
+        // --- 🚩 SIGNAL FLAG BUFFS ---
+        public float AccuracyBoostTimer; // Remaining time for accuracy boost (from ACCURACY_BOOST signal)
+        public float SpeedBoostTimer;    // Remaining time for speed boost (from SPEED_BOOST signal)
+
+        // --- 🛡️ HULL ARMOR ---
+        public float Armor;           // 0.0-1.0 damage reduction fraction (0.5 = absorbs 50%)
 
         public ShipComponent(ShipType type, ShipRole role, int fleetId, float turnRadius, float maxSpeed, float acceleration, float deceleration)
         {
@@ -116,9 +153,25 @@ namespace Shared.Components
             IsSubmerged = (type == ShipType.Submarine);
             SubmergeTimer = 0;
             SubmergedAlpha = (type == ShipType.Submarine) ? 0.15f : 1.0f;
+            SubState = (type == ShipType.Submarine) ? SubmarineState.Submerged : SubmarineState.Surfaced;
+            TorpedoesRemaining = type switch { ShipType.Submarine => 6, ShipType.TorpedoBoat => 4, _ => 0 };
+            TBState = TorpedoBoatState.Patrolling;
+            AttackCooldown = 0;
             
             // All ships start with full morale
             Morale = 100.0f;
+
+            // Hull armor — battleships have thickest belt armor
+            Armor = type switch
+            {
+                ShipType.Battleship => 0.50f,   // 50% damage reduction — heavily armored
+                ShipType.Cruiser => 0.30f,      // 30% — medium armor belt
+                ShipType.Carrier => 0.20f,      // 20% — flight deck armor only
+                ShipType.Destroyer => 0.10f,    // 10% — light plating
+                ShipType.Submarine => 0.10f,    // 10% — pressure hull
+                ShipType.TorpedoBoat => 0.05f,  // 5% — almost none
+                _ => 0.0f
+            };
         }
 
         public static ShipComponent CreateBattleship(int fleetId, bool isFlagship = false) => 

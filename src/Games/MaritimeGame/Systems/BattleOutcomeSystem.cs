@@ -4,6 +4,7 @@ using System.Numerics;
 using Arch.Core;
 using Shared.Components;
 using Engine.ECS.Systems;
+using Engine;
 
 namespace MaritimeGame.Systems
 {
@@ -42,18 +43,101 @@ namespace MaritimeGame.Systems
         private float _repairAccum = 0;
         private Dictionary<int, float> _lastDamageTime = new(); // Track when ship was last damaged
 
+        // === FLEET STATS THROTTLE ===
+        private float _statsTimer = 0;
+        private const float STATS_INTERVAL = 0.25f; // Update HUD stats 4x/s
+
+        // === CACHED QUERIES ===
+        private readonly QueryDescription _fireQuery;
+        private readonly QueryDescription _moraleQuery;
+        private readonly QueryDescription _shipComponentQuery;
+        private readonly QueryDescription _deathQuery;
+        private readonly QueryDescription _sinkQuery;
+        private readonly QueryDescription _damageColorQuery;
+        private readonly QueryDescription _statsQuery;
+        private readonly QueryDescription _magDetQuery;
+        private readonly QueryDescription _blastQuery;
+        private readonly QueryDescription _boatQuery;
+        private readonly QueryDescription _lifeQuery;
+        private readonly QueryDescription _squallPosQuery;
+        private readonly QueryDescription _squallFireQuery;
+
+        // === ADDITIONAL CACHED QUERIES (moved from inline) ===
+        private readonly QueryDescription _depthChargeQuery;
+        private readonly QueryDescription _repairQuery;
+        private readonly QueryDescription _nightShellQuery;
+        private readonly QueryDescription _mineSpawnQuery;
+        private readonly QueryDescription _mineProxQuery;
+        private readonly QueryDescription _moraleRetQuery;
+        private readonly QueryDescription _surrenderQuery;
+        private readonly QueryDescription _retreatQuery;
+        private readonly QueryDescription _boostQuery;
+        private readonly QueryDescription _atollQuery;
+        private readonly QueryDescription _atollEnemyQuery;
 
         public BattleOutcomeSystem(World world)
         {
             _world = world;
             _battleOver = false;
             BattleState.RedTotal = BattleState.BlueTotal = 0;
+
+            _fireQuery          = new QueryDescription().WithAll<ShipComponent, Health, Transform>();
+            _moraleQuery        = new QueryDescription().WithAll<ShipComponent, Health>();
+            _shipComponentQuery = new QueryDescription().WithAll<ShipComponent>();
+            _deathQuery         = new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>();
+            _sinkQuery          = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            _damageColorQuery   = new QueryDescription().WithAll<ShipComponent, Transform, Health, MeshRenderer, Faction>();
+            _statsQuery         = new QueryDescription().WithAll<ShipComponent, Health>();
+            _magDetQuery        = new QueryDescription().WithAll<ShipComponent, Transform, Health, Weapon>();
+            _blastQuery         = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            _boatQuery          = new QueryDescription().WithAll<Particle, Faction, Transform, Lifetime>();
+            _lifeQuery          = new QueryDescription().WithAll<ShipComponent, Transform>();
+            _squallPosQuery     = new QueryDescription().WithAll<ShipComponent, Transform>();
+            _squallFireQuery    = new QueryDescription().WithAll<ShipComponent, Transform>();
+
+            // Cached queries previously allocated inline every frame
+            _depthChargeQuery   = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            _repairQuery        = new QueryDescription().WithAll<ShipComponent, Health, Transform>();
+            _mineSpawnQuery     = new QueryDescription().WithAll<ShipComponent, Transform>();
+            _mineProxQuery      = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            _nightShellQuery    = new QueryDescription().WithAll<ShipComponent, Transform>();
+            _moraleRetQuery     = new QueryDescription().WithAll<ShipComponent, Health>();
+            _surrenderQuery     = new QueryDescription().WithAll<ShipComponent, AIBehavior, Transform>();
+            _retreatQuery       = new QueryDescription().WithAll<ShipComponent, AIBehavior>();
+            _boostQuery         = new QueryDescription().WithAll<ShipComponent>();
+            _atollQuery         = new QueryDescription().WithAll<ShipComponent, Transform>();
+            _atollEnemyQuery    = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+        }
+
+        public void ResetBattleState()
+        {
+            _battleOver = false;
+            _winner = "";
+            _time = 0;
+            _checkTimer = 0;
+            _victoryTimer = 0;
+            _sinkingShips.Clear();
+            _processedDeaths.Clear();
+            _isNightBattle = false;
+            _nightTransition = 0;
+            BattleState.RedTotal = BattleState.BlueTotal = 0;
+            BattleState.BattleTime = 0;
+
+            // 🔄 RESET STATIC BATTLE STATE — prevents victory screen persisting after R restart
+            BattleState.IsBattleOver = false;
+            BattleState.WinnerName = "";
+            BattleState.RedKills = 0;
+            BattleState.BlueKills = 0;
+            BattleState.RedAlive = 0;
+            BattleState.BlueAlive = 0;
+            BattleLog.Clear();
         }
 
         public void Update(float dt)
         {
             // ⏱️ TimeScale kept at 1.0 (slow-mo kill cam removed — caused permanent 10% speed)
             BattleState.TimeScale = 1.0f;
+
             _time += dt;
             _checkTimer += dt;
             BattleState.BattleTime = _time;
@@ -100,8 +184,13 @@ namespace MaritimeGame.Systems
             // === 14. MORALE-DRIVEN RETREAT 🏳️ ===
             ProcessMoraleRetreat(dt);
 
-            // === 15. FLEET STATS (every frame for accurate UI) ===
-            UpdateFleetStats();
+            // === 15. FLEET STATS (throttled to 4x/s for GC relief) ===
+            _statsTimer += dt;
+            if (_statsTimer >= STATS_INTERVAL)
+            {
+                _statsTimer = 0;
+                UpdateFleetStats();
+            }
 
             // === 16. BATTLE OUTCOME CHECK (every 1 second) ===
             if (_checkTimer >= 1.0f)
@@ -110,10 +199,17 @@ namespace MaritimeGame.Systems
                 CheckBattleOutcome();
             }
 
-            // === 16. VICTORY SEQUENCE ===
+            // === 16. VICTORY SEQUENCE + AUTO-RESTART ===
             if (_battleOver)
             {
                 _victoryTimer += dt;
+                
+                // Auto-restart after 10 seconds
+                if (_victoryTimer > 10.0f)
+                {
+                    Console.WriteLine("[BATTLE] 🔄 Auto-restarting...");
+                    GameEngine.Instance?.TriggerManualReset();
+                }
             }
         }
 
@@ -122,7 +218,7 @@ namespace MaritimeGame.Systems
         /// </summary>
         private void ProcessFireDamage(float dt)
         {
-            var query = new QueryDescription().WithAll<ShipComponent, Health, Transform>();
+            var query = _fireQuery;
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Health h, ref Transform t) =>
             {
                 if (!ship.IsOnFire || ship.IsSinking) return;
@@ -135,7 +231,7 @@ namespace MaritimeGame.Systems
                 ship.FireDamageAccum += fireDmg;
                 
                 // Fire particles 🔥
-                if (Random.Shared.NextDouble() < 0.15)
+                if (Random.Shared.NextDouble() < 0.04) // Reduced from 15% to 4% to cut particle spam
                 {
                     Vector3 firePos = t.Position + new Vector3(
                         (float)(Random.Shared.NextDouble() - 0.5) * 10.0f,
@@ -167,15 +263,34 @@ namespace MaritimeGame.Systems
         /// <summary>
         /// Fleet morale — drops when ships sink, flagship takes heavy damage, or outnumbered.
         /// Low morale = slower movement (applied in ShipMovementSystem via Morale field).
+        /// Flagship death causes severe ongoing morale drain (command disruption).
         /// </summary>
         private void UpdateMorale(float dt)
         {
-            // Gradually recover morale (very slow: +1%/s)
-            var query = new QueryDescription().WithAll<ShipComponent>();
+            // Check which fleets have lost their flagship (command disruption)
+            bool redFlagshipDead = true, blueFlagshipDead = true;
+            var flagQuery = _moraleQuery;
+            _world.Query(in flagQuery, (ref ShipComponent ship, ref Health h) =>
+            {
+                if (ship.Role != ShipRole.Flagship) return;
+                if (FleetHelper.IsRedSide(ship.FleetId) && !h.IsDead) redFlagshipDead = false;
+                if (!FleetHelper.IsRedSide(ship.FleetId) && !h.IsDead) blueFlagshipDead = false;
+            });
+
+            var query = _shipComponentQuery;
             _world.Query(in query, (ref ShipComponent ship) =>
             {
                 if (ship.IsSinking) return;
+
+                // Gradual morale recovery (+0.5%/s)
                 ship.Morale = Math.Min(100.0f, ship.Morale + 0.5f * dt);
+
+                // ⚓ COMMAND DISRUPTION: Flagship death = ongoing morale drain
+                bool myFlagshipDead = FleetHelper.IsRedSide(ship.FleetId) ? redFlagshipDead : blueFlagshipDead;
+                if (myFlagshipDead)
+                {
+                    ship.Morale = Math.Max(10.0f, ship.Morale - 2.0f * dt); // -2%/s, floor at 10%
+                }
             });
         }
 
@@ -184,7 +299,7 @@ namespace MaritimeGame.Systems
         /// </summary>
         private void DetectNewDeaths()
         {
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>();
+            var query = _deathQuery;
 
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref Faction faction) =>
             {
@@ -215,12 +330,14 @@ namespace MaritimeGame.Systems
                 if (FleetHelper.IsRedSide(ship.FleetId))
                 {
                     BattleState.BlueKills++; // Blue killed a Red ship
-                    Console.WriteLine($"[KILL DEBUG] Red ship died (fleet {ship.FleetId}) — BlueKills now: {BattleState.BlueKills}");
+                    BattleState.RecordShipKill(false, ship.Type.ToString()); // Blue scored the kill
+                    // Removed: Console kill debug (perf)
                 }
                 else
                 {
                     BattleState.RedKills++; // Red killed a Blue ship
-                    Console.WriteLine($"[KILL DEBUG] Blue ship died (fleet {ship.FleetId}) — RedKills now: {BattleState.RedKills}");
+                    BattleState.RecordShipKill(true, ship.Type.ToString()); // Red scored the kill
+                    // Removed: Console kill debug (perf)
                 }
 
                 // DEATH EXPLOSION — big VFX burst
@@ -232,7 +349,7 @@ namespace MaritimeGame.Systems
                 // 📊 MORALE DROP — allied ships lose morale when a friend sinks
                 float moraleDrop = ship.Role == ShipRole.Flagship ? 25.0f : 15.0f;
                 int sunkFleetId = ship.FleetId;
-                var moraleQuery = new QueryDescription().WithAll<ShipComponent>();
+                var moraleQuery = _shipComponentQuery;
                 _world.Query(in moraleQuery, (ref ShipComponent ally) =>
                 {
                     if (FleetHelper.IsAllied(ally.FleetId, sunkFleetId) && !ally.IsSinking)
@@ -241,7 +358,7 @@ namespace MaritimeGame.Systems
                     }
                 });
 
-                Console.WriteLine($"[BATTLE] {killMsg}");
+                // Removed: Console battle log (perf)
             });
         }
 
@@ -250,7 +367,7 @@ namespace MaritimeGame.Systems
         /// </summary>
         private void ProcessSinkingShips(float dt)
         {
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            var query = _sinkQuery;
 
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h) =>
             {
@@ -272,6 +389,13 @@ namespace MaritimeGame.Systems
                 };
 
                 float progress = Math.Clamp(sinkTime / sinkDuration, 0f, 1f);
+
+                // --- FADE OUT as ship sinks ---
+                if (_world.Has<MeshRenderer>(e))
+                {
+                    ref var mr = ref _world.Get<MeshRenderer>(e);
+                    mr.Color = new System.Numerics.Vector4(mr.Color.X, mr.Color.Y, mr.Color.Z, 1.0f - progress);
+                }
 
                 // --- SINKING DESCENT ---
                 // Accelerating descent (slow start, faster as it goes under)
@@ -311,8 +435,14 @@ namespace MaritimeGame.Systems
                 if (progress >= 1.0f)
                 {
                     _sinkingShips.Remove(e.Id);
-                    // Don't destroy — just move way below so other systems can still count it
                     t.Position = new Vector3(t.Position.X, -500f, t.Position.Z);
+                    // Make mesh invisible
+                    if (_world.Has<MeshRenderer>(e))
+                    {
+                        ref var mr = ref _world.Get<MeshRenderer>(e);
+                        mr.Color = new System.Numerics.Vector4(0, 0, 0, 0);
+                    }
+                    t.Scale = System.Numerics.Vector3.Zero; // Zero scale = invisible
                     ship.IsSinking = false;
                 }
             });
@@ -324,7 +454,7 @@ namespace MaritimeGame.Systems
         /// </summary>
         private void UpdateDamageColors(float dt)
         {
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health, MeshRenderer, Faction>();
+            var query = _damageColorQuery;
 
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref MeshRenderer mr, ref Faction faction) =>
             {
@@ -369,6 +499,42 @@ namespace MaritimeGame.Systems
                         MathHelper.Lerp(0.15f, 0.08f, t2),
                         1.0f);
                 }
+
+                // 💨 BATTLE DAMAGE SMOKE — damaged ships trail black smoke
+                // Smoke intensity increases with damage: light at 50%, thick at <25%
+                float smokeChance = hpPct < 0.25f ? 0.25f : 0.08f; // More smoke when critical
+                if (Random.Shared.NextSingle() < smokeChance)
+                {
+                    float smokeAlpha = hpPct < 0.25f ? 0.5f : 0.3f;
+                    float smokeSize = hpPct < 0.25f ? 6.0f : 3.5f;
+                    Vector3 smokePos = t.Position + new Vector3(
+                        (Random.Shared.NextSingle() - 0.5f) * 12f,
+                        4.0f + Random.Shared.NextSingle() * 6f,
+                        (Random.Shared.NextSingle() - 0.5f) * 12f);
+                    Vector3 smokeVel = new Vector3(
+                        (Random.Shared.NextSingle() - 0.5f) * 2f,
+                        4.0f + Random.Shared.NextSingle() * 3f,
+                        (Random.Shared.NextSingle() - 0.5f) * 2f);
+                    _world.Create(
+                        new Transform(smokePos) { Scale = new Vector3(smokeSize) },
+                        new MeshRenderer("sphere") { Color = new Vector4(0.1f, 0.1f, 0.1f, smokeAlpha), ShaderId = "unlit" },
+                        new Particle(smokeVel, new Vector4(0.05f, 0.05f, 0.05f, -0.06f), smokeSize * 0.8f, -0.15f),
+                        new Lifetime(3.0f + Random.Shared.NextSingle() * 2f)
+                    );
+                }
+
+                // ⚓ SHIP LISTING — critically damaged ships tilt to one side
+                if (hpPct < 0.30f)
+                {
+                    // List severity: 0° at 30% HP → 15° at 0% HP
+                    float listSeverity = (0.30f - hpPct) / 0.30f; // 0→1
+                    float maxListAngle = MathF.PI / 12f; // 15 degrees max
+                    float listDir = (e.Id % 2 == 0) ? 1f : -1f; // Port or starboard
+                    // Add slow oscillation for dramatic effect
+                    float oscillation = 1f + MathF.Sin(BattleState.BattleTime * 0.8f) * 0.15f;
+                    float listAngle = listSeverity * maxListAngle * listDir * oscillation;
+                    t.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, listAngle);
+                }
             });
         }
 
@@ -380,7 +546,7 @@ namespace MaritimeGame.Systems
             int redAlive = 0, redTotal = 0, blueAlive = 0, blueTotal = 0;
             float redHP = 0, redMaxHP = 0, blueHP = 0, blueMaxHP = 0;
 
-            var query = new QueryDescription().WithAll<ShipComponent, Health>();
+            var query = _statsQuery;
             _world.Query(in query, (ref ShipComponent ship, ref Health h) =>
             {
                 if (FleetHelper.IsRedSide(ship.FleetId))
@@ -412,7 +578,7 @@ namespace MaritimeGame.Systems
 
             // Check flagship status
             bool redFlagshipAlive = false, blueFlagshipAlive = false;
-            var query = new QueryDescription().WithAll<ShipComponent, Health>();
+            var query = _statsQuery; // Reuse cached query
             _world.Query(in query, (ref ShipComponent ship, ref Health h) =>
             {
                 if (ship.Role == ShipRole.Flagship)
@@ -455,7 +621,16 @@ namespace MaritimeGame.Systems
                 BattleState.AddKill("");
                 BattleState.AddKill(victoryMsg);
 
-                Console.WriteLine($"\n=== {victoryMsg} ===\n");
+                // 📊 SCORE SUMMARY — detailed after-action report
+                string summary = BattleState.GenerateBattleSummary();
+                Console.WriteLine(summary);
+                
+                // Push summary lines to battle log for HUD display
+                foreach (var line in summary.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    BattleLog.Add(line.Trim(), BattleLogType.Status);
+                }
+                
                 Console.WriteLine("Press ENTER to restart...");
             }
         }
@@ -482,7 +657,7 @@ namespace MaritimeGame.Systems
             );
 
             // Secondary fireballs
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 1; i++) // was 3
             {
                 Vector3 offset = new Vector3(
                     (Random.Shared.NextSingle() - 0.5f) * explosionScale * 2f,
@@ -531,24 +706,24 @@ namespace MaritimeGame.Systems
                 );
             }
 
-            // 📸 CAMERA SHAKE — scale by ship size
+            // 📸 CAMERA SHAKE — subtle screen jolt (reduced to prevent jarring shake)
             float shakeAmount = type switch
             {
-                ShipType.Battleship => 15.0f,
-                ShipType.Carrier => 18.0f,
-                ShipType.Cruiser => 10.0f,
-                _ => 6.0f
+                ShipType.Battleship => 2.0f,
+                ShipType.Carrier => 2.5f,
+                ShipType.Cruiser => 1.5f,
+                _ => 1.0f
             };
             BattleState.ShakeIntensity = Math.Max(BattleState.ShakeIntensity, shakeAmount);
-            BattleState.ShakeTimer = 0.5f;
+            BattleState.ShakeTimer = 0.3f;
 
             // 🪨 DEBRIS CHUNKS — hull fragments flying outward
             int debrisCount = type switch
             {
-                ShipType.Battleship => 8,
-                ShipType.Carrier => 10,
-                ShipType.Cruiser => 6,
-                _ => 4
+                ShipType.Battleship => 4, // was 8
+                ShipType.Carrier => 5,    // was 10
+                ShipType.Cruiser => 3,    // was 6
+                _ => 2                    // was 4
             };
             for (int d = 0; d < debrisCount; d++)
             {
@@ -650,7 +825,7 @@ namespace MaritimeGame.Systems
         private void ProcessMagazineDetonations()
         {
             _pendingDetonations.Clear();
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health, Weapon>();
+            var query = _magDetQuery;
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref Weapon w) =>
             {
                 if (!ship.IsSinking) return;
@@ -666,8 +841,8 @@ namespace MaritimeGame.Systems
                     
                     BattleLog.Add($"💣 {FleetHelper.GetFleetLabel(ship.FleetId)} {ship.Type} MAGAZINE DETONATION!", BattleLogType.Critical);
                     
-                    // Massive explosion VFX
-                    for (int p = 0; p < 20; p++)
+                    // Massive explosion VFX — reduced to 5 (was 20)
+                    for (int p = 0; p < 5; p++)
                     {
                         Vector3 dir = new Vector3(
                             (Random.Shared.NextSingle() - 0.5f) * 2f,
@@ -685,7 +860,7 @@ namespace MaritimeGame.Systems
                     float blastRadius = 300.0f;
                     float blastDamage = 500.0f;
                     int sourceId = e.Id; // Copy for inner lambda
-                    var blastQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+                    var blastQuery = _blastQuery;
                     _world.Query(in blastQuery, (Entity be, ref ShipComponent bs, ref Transform bt, ref Health bh) =>
                     {
                         if (be.Id == sourceId) return;
@@ -747,8 +922,8 @@ namespace MaritimeGame.Systems
         private void ProcessRescueCrews(float dt)
         {
             // Check if any ship passes near lifeboats — boost morale
-            var boatQuery = new QueryDescription().WithAll<Particle, Faction, Transform, Lifetime>();
-            var shipQuery = new QueryDescription().WithAll<ShipComponent, Transform>();
+            var boatQuery = _boatQuery;
+            var shipQuery = _lifeQuery;
             
             var boatsToRemove = new System.Collections.Generic.List<Entity>();
             _world.Query(in boatQuery, (Entity boat, ref Particle p, ref Faction boatFaction, ref Transform bt, ref Lifetime lt) =>
@@ -800,7 +975,7 @@ namespace MaritimeGame.Systems
                 // Spawn squall near actual fleet action (not random map position)
                 Vector3 avgPos = Vector3.Zero;
                 int shipCount = 0;
-                var posQuery = new QueryDescription().WithAll<ShipComponent, Transform>();
+                var posQuery = _squallPosQuery;
                 _world.Query(in posQuery, (ref ShipComponent s, ref Transform st) =>
                 {
                     if (!s.IsSinking) { avgPos += st.Position; shipCount++; }
@@ -843,7 +1018,7 @@ namespace MaritimeGame.Systems
                 }
                 
                 // Extinguish fires in squall
-                var fireQuery = new QueryDescription().WithAll<ShipComponent, Transform>();
+                var fireQuery = _squallFireQuery;
                 _world.Query(in fireQuery, (ref ShipComponent ship, ref Transform t) =>
                 {
                     if (ship.IsOnFire && Vector3.Distance(t.Position, SquallCenter) < SquallRadius)
@@ -863,7 +1038,7 @@ namespace MaritimeGame.Systems
         private void ProcessDepthCharges(float dt)
         {
             
-            var ddQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            var ddQuery = _depthChargeQuery;
             _world.Query(in ddQuery, (Entity dde, ref ShipComponent dd, ref Transform ddt, ref Health ddh) =>
             {
                 if (dd.Type != ShipType.Destroyer || dd.IsSinking) return;
@@ -878,7 +1053,7 @@ namespace MaritimeGame.Systems
                 Vector3 ddPos = ddt.Position;
                 
                 // Check for nearby enemy subs
-                var subQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+                var subQuery = _depthChargeQuery;
                 _world.Query(in subQuery, (Entity se, ref ShipComponent sub, ref Transform st, ref Health sh) =>
                 {
                     if (sub.Type != ShipType.Submarine || !sub.IsSubmerged) return;
@@ -893,8 +1068,8 @@ namespace MaritimeGame.Systems
                             -3.0f,
                             (Random.Shared.NextSingle() - 0.5f) * 50f);
                         
-                        // Underwater explosion VFX
-                        for (int p = 0; p < 8; p++)
+                        // Underwater explosion VFX — reduced to 2 (was 8)
+                        for (int p = 0; p < 2; p++)
                         {
                             Vector3 expDir = new Vector3(
                                 (Random.Shared.NextSingle() - 0.5f),
@@ -925,7 +1100,7 @@ namespace MaritimeGame.Systems
             if (_repairAccum < 1.0f) return; // Check every 1s
             _repairAccum = 0;
             
-            var query = new QueryDescription().WithAll<ShipComponent, Health, Transform>();
+            var query = _repairQuery;
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Health h, ref Transform t) =>
             {
                 if (ship.IsSinking || ship.IsOnFire) return;
@@ -978,13 +1153,15 @@ namespace MaritimeGame.Systems
                 _nightTransition = Math.Min(_nightTransition + dt * 0.02f, 1.0f); // 50s transition
                 _staticIsNight = _nightTransition > 0.5f;
                 NightDarkness = _nightTransition;
+                // Night darkness renderer disabled — caused flicker
+                // Engine.Rendering.OpenGLRenderer.NightDarkness = _nightTransition;
                 
                 // Star shell timer
                 _starShellTimer += dt;
                 if (_starShellTimer > 15.0f) // Every 15s, random ships fire star shells
                 {
                     _starShellTimer = 0;
-                    var shellQuery = new QueryDescription().WithAll<ShipComponent, Transform>();
+                    var shellQuery = _nightShellQuery;
                     _world.Query(in shellQuery, (ref ShipComponent ship, ref Transform t) =>
                     {
                         if (ship.IsSinking) return;
@@ -1043,7 +1220,7 @@ namespace MaritimeGame.Systems
                 // Find fleet centers to place mines between them
                 Vector3 redCenter = Vector3.Zero, blueCenter = Vector3.Zero;
                 int redCount = 0, blueCount = 0;
-                var posQuery = new QueryDescription().WithAll<ShipComponent, Transform>();
+                var posQuery = _mineSpawnQuery;
                 _world.Query(in posQuery, (ref ShipComponent s, ref Transform t) =>
                 {
                     if (s.IsSinking) return;
@@ -1077,7 +1254,7 @@ namespace MaritimeGame.Systems
             }
             
             // Check ship proximity to mines
-            var shipQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            var shipQuery = _mineProxQuery;
             for (int i = 0; i < _minePositions.Count; i++)
             {
                 if (_minePositions[i].detonated) continue;
@@ -1100,8 +1277,8 @@ namespace MaritimeGame.Systems
                         ship.FireDamageAccum = 0;
                         BattleLog.Add($"💥 {FleetHelper.GetFleetLabel(ship.FleetId)} {ship.Type} hit a MINE! (-{(int)mineDmg})", BattleLogType.Critical);
                         
-                        // Explosion VFX
-                        for (int p = 0; p < 12; p++)
+                        // Explosion VFX — reduced to 3 (was 12)
+                        for (int p = 0; p < 3; p++)
                         {
                             Vector3 dir = new Vector3(
                                 (Random.Shared.NextSingle() - 0.5f) * 2f,
@@ -1138,7 +1315,7 @@ namespace MaritimeGame.Systems
             _shoreBatteryTimer = 0;
             
             // Atolls (Carriers with Atoll role) act as shore batteries
-            var atollQuery = new QueryDescription().WithAll<ShipComponent, Transform>();
+            var atollQuery = _atollQuery;
             _world.Query(in atollQuery, (Entity ae, ref ShipComponent atoll, ref Transform at) =>
             {
                 if (atoll.Role != ShipRole.Atoll) return;
@@ -1151,7 +1328,7 @@ namespace MaritimeGame.Systems
                 int bestFleetId = 0;
                 string bestType = "";
                 
-                var enemyQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+                var enemyQuery = _atollEnemyQuery;
                 _world.Query(in enemyQuery, (ref ShipComponent es, ref Transform et, ref Health eh) =>
                 {
                     if (FleetHelper.IsAllied(atollFleet, es.FleetId) || es.IsSinking || eh.IsDead) return;
@@ -1210,37 +1387,71 @@ namespace MaritimeGame.Systems
         private const float GRAVITY = 10.0f;
 
         // ============================================================
-        // 🏳️ MORALE-DRIVEN RETREAT — broken fleets flee
+        // 🏳️ MORALE-DRIVEN RETREAT & SURRENDER — broken fleets flee or surrender
         // ============================================================
         private Dictionary<int, bool> _fleetRetreating = new();
+        private Dictionary<int, bool> _fleetSurrendered = new();
+        private bool _reinforcementsSpawned = false;
+        private float _reinforcementTimer = 0;
         
         private void ProcessMoraleRetreat(float dt)
         {
+            _reinforcementTimer += dt;
+            
             // Check each fleet's average morale
-            Dictionary<int, (float totalMorale, int count)> fleetMorale = new();
-            var moraleQuery = new QueryDescription().WithAll<ShipComponent, Health>();
+            Dictionary<int, (float totalMorale, int count, float totalHP, float maxHP)> fleetStats = new();
+            var moraleQuery = _moraleRetQuery;
             _world.Query(in moraleQuery, (ref ShipComponent ship, ref Health h) =>
             {
                 if (ship.IsSinking || h.IsDead) return;
                 int fid = FleetHelper.IsRedSide(ship.FleetId) ? 1 : 3;
-                if (!fleetMorale.ContainsKey(fid)) fleetMorale[fid] = (0, 0);
-                var fm = fleetMorale[fid];
-                fleetMorale[fid] = (fm.totalMorale + ship.Morale, fm.count + 1);
+                if (!fleetStats.ContainsKey(fid)) fleetStats[fid] = (0, 0, 0, 0);
+                var fs = fleetStats[fid];
+                fleetStats[fid] = (fs.totalMorale + ship.Morale, fs.count + 1, fs.totalHP + h.Current, fs.maxHP + h.Max);
             });
             
-            foreach (var kvp in fleetMorale)
+            foreach (var kvp in fleetStats)
             {
                 float avgMorale = kvp.Value.totalMorale / Math.Max(1, kvp.Value.count);
+                float hpPercent = kvp.Value.totalHP / Math.Max(1, kvp.Value.maxHP);
                 bool wasRetreating = _fleetRetreating.ContainsKey(kvp.Key) && _fleetRetreating[kvp.Key];
+                bool wasSurrendered = _fleetSurrendered.ContainsKey(kvp.Key) && _fleetSurrendered[kvp.Key];
                 
-                if (avgMorale < 15.0f && !wasRetreating && _time > 120.0f) // Only after 2 min
+                // === SURRENDER — morale < 5% AND less than 30% HP ===
+                if (avgMorale < 5.0f && hpPercent < 0.30f && !wasSurrendered && _time > 180.0f)
+                {
+                    _fleetSurrendered[kvp.Key] = true;
+                    string label = FleetHelper.GetFleetLabel(kvp.Key);
+                    BattleLog.Add($"🏳️ {label} fleet has SURRENDERED! Cease fire!", BattleLogType.Critical);
+                    
+                    // All ships stop fighting — set to surrender state
+                    var surrenderQuery = _surrenderQuery;
+                    _world.Query(in surrenderQuery, (ref ShipComponent ship, ref AIBehavior ai, ref Transform t) =>
+                    {
+                        if (ship.IsSinking) return;
+                        if ((FleetHelper.IsRedSide(ship.FleetId) ? 1 : 3) != kvp.Key) return;
+                        
+                        ship.CurrentOrder = FleetOrder.Retreat;
+                        ship.CurrentMomentum = 0; // Dead stop
+                        ship.Morale = 0;
+                        
+                        // White flag VFX — tall white rectangle above ship
+                        _world.Create(
+                            new Transform(t.Position + Vector3.UnitY * 20f) { Scale = new Vector3(2f, 8f, 0.3f) },
+                            new MeshRenderer("cube") { Color = new Vector4(1f, 1f, 1f, 0.9f), ShaderId = "unlit" },
+                            new Lifetime(30.0f)
+                        );
+                    });
+                }
+                // === RETREAT — morale < 15% ===
+                else if (avgMorale < 15.0f && !wasRetreating && !wasSurrendered && _time > 120.0f)
                 {
                     _fleetRetreating[kvp.Key] = true;
                     string label = FleetHelper.GetFleetLabel(kvp.Key);
                     BattleLog.Add($"🏳️ {label} fleet morale broken! RETREATING!", BattleLogType.Critical);
                     
                     // Set all surviving ships to retreat
-                    var retreatQuery = new QueryDescription().WithAll<ShipComponent, AIBehavior>();
+                    var retreatQuery = _retreatQuery;
                     _world.Query(in retreatQuery, (ref ShipComponent ship, ref AIBehavior ai) =>
                     {
                         if (ship.IsSinking) return;
@@ -1254,6 +1465,87 @@ namespace MaritimeGame.Systems
                     });
                 }
             }
+            
+            // === REINFORCEMENTS — delayed fleet arrives for losing side ===
+            if (!_reinforcementsSpawned && _reinforcementTimer > 420.0f) // After 7 minutes
+            {
+                // Find which side is losing
+                int losingFleet = -1;
+                float worstHP = float.MaxValue;
+                foreach (var kvp in fleetStats)
+                {
+                    float hpPct = kvp.Value.totalHP / Math.Max(1, kvp.Value.maxHP);
+                    if (hpPct < worstHP && hpPct < 0.6f) // Only reinforce if below 60%
+                    {
+                        worstHP = hpPct;
+                        losingFleet = kvp.Key;
+                    }
+                }
+                
+                if (losingFleet > 0 && !(_fleetSurrendered.ContainsKey(losingFleet) && _fleetSurrendered[losingFleet]))
+                {
+                    _reinforcementsSpawned = true;
+                    string label = FleetHelper.GetFleetLabel(losingFleet);
+                    BattleLog.Add($"⚓ REINFORCEMENTS arriving for {label} fleet! 2 destroyers and 1 cruiser inbound!", BattleLogType.Critical);
+                    
+                    // Spawn reinforcement ships at map edge
+                    float edgeZ = FleetHelper.IsRedSide(losingFleet) ? 10000f : 190000f;
+                    float centerX = 100000f;
+                    
+                    // Spawn 1 cruiser + 2 destroyers as reinforcements
+                    SpawnReinforcementShip(centerX, edgeZ, losingFleet, ShipType.Cruiser, "Reinforcement CA");
+                    SpawnReinforcementShip(centerX - 800f, edgeZ + 500f, losingFleet, ShipType.Destroyer, "Reinforcement DD-1");
+                    SpawnReinforcementShip(centerX + 800f, edgeZ + 500f, losingFleet, ShipType.Destroyer, "Reinforcement DD-2");
+                    
+                    // Morale boost for surviving fleet
+                    var boostQuery = _boostQuery;
+                    _world.Query(in boostQuery, (ref ShipComponent ship) =>
+                    {
+                        if ((FleetHelper.IsRedSide(ship.FleetId) ? 1 : 3) == losingFleet && !ship.IsSinking)
+                        {
+                            ship.Morale = Math.Min(100f, ship.Morale + 25f);
+                        }
+                    });
+                }
+            }
+        }
+        
+        private void SpawnReinforcementShip(float x, float z, int fleetId, ShipType type, string name)
+        {
+            float hp = type switch
+            {
+                ShipType.Cruiser => 800f,
+                ShipType.Destroyer => 350f,
+                _ => 500f
+            };
+            float speed = type switch
+            {
+                ShipType.Cruiser => 16f,
+                ShipType.Destroyer => 22f,
+                _ => 12f
+            };
+            
+            float yaw = FleetHelper.IsRedSide(fleetId) ? 0 : MathF.PI;
+            var pos = new Vector3(x, 0, z);
+            
+            _world.Create(
+                new Transform(pos) { Rotation = Quaternion.CreateFromYawPitchRoll(yaw, 0, 0), Scale = new Vector3(1) },
+                new ShipComponent
+                {
+                    Type = type,
+                    FleetId = fleetId,
+                    Role = ShipRole.Escort,
+                    MaxSpeed = speed,
+                    CurrentMomentum = speed * 0.5f,
+                    TurnRadius = 0.03f,
+                    Morale = 90f,
+                    CurrentOrder = FleetOrder.Advance
+                },
+                new Health(hp),
+                new RigidBody(),
+                new AIBehavior { HasFormationTarget = false, IsInFormation = false },
+                new MeshRenderer("ship_mesh") { Color = FleetHelper.IsRedSide(fleetId) ? new Vector4(0.8f, 0.2f, 0.2f, 1f) : new Vector4(0.2f, 0.3f, 0.8f, 1f) }
+            );
         }
     }
 

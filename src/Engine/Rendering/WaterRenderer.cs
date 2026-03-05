@@ -133,6 +133,10 @@ public class WaterRenderer
 
     public static WaterRenderer? Instance { get; private set; }
 
+    /// <summary>Dynamic wave height multiplier — set by WeatherSystem based on SeaState.
+    /// 1.0 = default, 2.0 = stormy (double height), 0.5 = calm</summary>
+    public static float WaveAmplitudeMultiplier { get; set; } = 1.0f;
+
     public GerstnerWave[] Waves
     {
         get => _waves;
@@ -152,17 +156,19 @@ public class WaterRenderer
     public Vector3 GetWaveDisplacement(float x, float z, float time)
     {
         float dx = 0, dy = 0, dz = 0;
+        float ampScale = WaveAmplitudeMultiplier;
 
         foreach (var wave in _waves)
         {
+            float amp = wave.Amplitude * ampScale;
             float k = 2f * MathF.PI / wave.Wavelength;
             float c = MathF.Sqrt(9.81f / k); // Phase speed
             float phase = k * (wave.Direction.X * x + wave.Direction.Y * z) - c * wave.Speed * time;
-            float Q = wave.Steepness / (k * wave.Amplitude * _waves.Length);
+            float Q = wave.Steepness / (k * amp * _waves.Length);
 
-            dx += Q * wave.Amplitude * wave.Direction.X * MathF.Cos(phase);
-            dy += wave.Amplitude * MathF.Sin(phase);
-            dz += Q * wave.Amplitude * wave.Direction.Y * MathF.Cos(phase);
+            dx += Q * amp * wave.Direction.X * MathF.Cos(phase);
+            dy += amp * MathF.Sin(phase);
+            dz += Q * amp * wave.Direction.Y * MathF.Cos(phase);
         }
 
         return new Vector3(dx, dy, dz);
@@ -172,9 +178,11 @@ public class WaterRenderer
     public Vector3 GetWaveNormal(float x, float z, float time)
     {
         float nx = 0, ny = 0, nz = 0;
+        float ampScale = WaveAmplitudeMultiplier;
 
         foreach (var wave in _waves)
         {
+            float amp = wave.Amplitude * ampScale;
             float k = 2f * MathF.PI / wave.Wavelength;
             float c = MathF.Sqrt(9.81f / k);
             float phase = k * (wave.Direction.X * x + wave.Direction.Y * z) - c * wave.Speed * time;
@@ -182,9 +190,9 @@ public class WaterRenderer
             float sinPhase = MathF.Sin(phase);
             float cosPhase = MathF.Cos(phase);
 
-            nx -= wave.Direction.X * k * wave.Amplitude * cosPhase;
-            nz -= wave.Direction.Y * k * wave.Amplitude * cosPhase;
-            ny += wave.Steepness * k * wave.Amplitude * sinPhase;
+            nx -= wave.Direction.X * k * amp * cosPhase;
+            nz -= wave.Direction.Y * k * amp * cosPhase;
+            ny += wave.Steepness * k * amp * sinPhase;
         }
 
         return Vector3.Normalize(new Vector3(nx, 1f - ny, nz));

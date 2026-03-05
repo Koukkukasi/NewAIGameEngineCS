@@ -25,10 +25,10 @@ namespace MaritimeGame.Systems
 
         public void Update(float dt)
         {
-            // Fire AA every 0.5 seconds to avoid excessive projectile spam
+            // Fire AA every 1.5 seconds — aircraft need time to survive approach runs
             _aaTimer -= dt;
             if (_aaTimer > 0) return;
-            _aaTimer = 0.5f;
+            _aaTimer = 1.5f;
 
             // Collect all aircraft positions first
             var aircraftData = new System.Collections.Generic.List<(Entity entity, Vector3 pos, int fleetId)>();
@@ -41,27 +41,31 @@ namespace MaritimeGame.Systems
             if (aircraftData.Count == 0) return;
 
             // Each ship fires AA at nearest enemy aircraft in range
-            var shipQuery = new QueryDescription().WithAll<ShipComponent, Transform, Faction>();
-            _world.Query(in shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref Faction faction) =>
+            var shipQuery = new QueryDescription().WithAll<ShipComponent, Transform, Faction, Health>();
+            _world.Query(in shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref Faction faction, ref Health shipHealth) =>
             {
+                // Dead/sinking ships don't fire AA
+                if (ship.IsSinking || shipHealth.IsDead) return;
                 // Submarines and torpedo boats don't have AA
                 if (ship.Type == ShipType.Submarine) return;
                 if (ship.Type == ShipType.TorpedoBoat) return;
 
                 // AA range and damage based on ship type
+                // Cruisers = AA powerhouse (Atlanta-class doctrine)
+                // Carriers = weakest AA (rely on escort screen)
                 float aaRange = ship.Type switch {
-                    ShipType.Carrier => 800f,     // Carriers have BEST AA — self-defense priority!
-                    ShipType.Battleship => 500f,
-                    ShipType.Cruiser => 900f,     // Cruisers = BEST AA escorts (Atlanta-class!)
-                    ShipType.Destroyer => 400f,
-                    _ => 300f
+                    ShipType.Carrier => 200f,     // Carriers have minimal self-defense AA
+                    ShipType.Battleship => 350f,  // BB has decent AA batteries
+                    ShipType.Cruiser => 1200f,    // Cruisers = BEST AA escorts! Wide umbrella covers capital ships
+                    ShipType.Destroyer => 300f,
+                    _ => 200f
                 };
                 float aaDamage = ship.Type switch {
-                    ShipType.Carrier => 60f,      // Carrier AA batteries — heaviest!
-                    ShipType.Battleship => 40f,
-                    ShipType.Cruiser => 75f,      // Cruiser AA batteries — heaviest in fleet!
-                    ShipType.Destroyer => 25f,
-                    _ => 15f
+                    ShipType.Carrier => 8f,       // Carrier AA — light pom-poms only
+                    ShipType.Battleship => 15f,   // BB 40mm Bofors
+                    ShipType.Cruiser => 30f,      // Cruiser AA batteries — heaviest!
+                    ShipType.Destroyer => 12f,
+                    _ => 5f
                 };
 
                 // Find nearest enemy aircraft
@@ -85,32 +89,66 @@ namespace MaritimeGame.Systems
 
                 if (nearestAircraft == Entity.Null) return;
 
-                // AA hit chance based on range (closer = higher chance)
-                float hitChance = 1.0f - (nearestDist / aaRange) * 0.7f; // 30-100% based on range
-                if (_rnd.NextDouble() > hitChance) return; // Miss!
+                // ALWAYS spawn tracer (visual), but only apply damage on hit
+                Vector3 aaFirePos = t.Position + Vector3.UnitY * 15f;
+                Vector3 dir = Vector3.Normalize(nearestPos - aaFirePos);
+                float speed = 250f;
 
-                // HITSCAN: Apply damage DIRECTLY to the aircraft 🎯
+                // Tracer count and size based on ship type — cruisers = AA KING
+                int tracerCount = ship.Type switch {
+                    ShipType.Cruiser => 3,     // Heavy AA battery — burst of 3
+                    ShipType.Battleship => 2,  // Moderate AA
+                    _ => 1                     // Carrier/Destroyer — light
+                };
+                float tracerScale = ship.Type switch {
+                    ShipType.Cruiser => 10f,    // Big red tracers
+                    ShipType.Battleship => 8f,  // Medium orange
+                    _ => 4f
+                };
+                Vector4 tracerColor = ship.Type switch {
+                    ShipType.Cruiser => new Vector4(1f, 0.3f, 0.2f, 1f),    // RED tracers — distinct!
+                    ShipType.Battleship => new Vector4(1f, 0.6f, 0.2f, 1f), // Orange
+                    _ => new Vector4(1f, 0.85f, 0.2f, 1f)                   // Yellow
+                };
+
+                // Muzzle flash
+                _world.Create(
+                    new Transform(aaFirePos) { Scale = new Vector3(tracerScale * 1.5f) },
+                    new MeshRenderer("sphere") { 
+                        Color = new Vector4(1f, 0.9f, 0.4f, 0.8f),
+                        ShaderId = "unlit" 
+                    },
+                    new Lifetime(0.12f)
+                );
+
+                // Tracer burst
+                for (int i = 0; i < tracerCount; i++)
+                {
+                    Vector3 spread = new Vector3(
+                        (float)(_rnd.NextDouble() - 0.5) * 0.06f,
+                        (float)(_rnd.NextDouble() - 0.5) * 0.06f,
+                        (float)(_rnd.NextDouble() - 0.5) * 0.06f
+                    );
+                    _world.Create(
+                        new Transform(aaFirePos) { Scale = new Vector3(tracerScale) },
+                        new MeshRenderer("sphere") { 
+                            Color = tracerColor,
+                            ShaderId = "unlit" 
+                        },
+                        new RigidBody(BodyType.Dynamic, 0.1f) { InitialVelocity = Vector3.Normalize(dir + spread) * speed },
+                        new Lifetime(nearestDist / speed + 0.3f)
+                    );
+                }
+
+                // Damage only on hit roll
+                float hitChance = 0.5f - (nearestDist / aaRange) * 0.4f;
+                if (_rnd.NextDouble() > hitChance) return; // Miss! (tracers still fly)
+
                 if (_world.IsAlive(nearestAircraft) && _world.Has<Health>(nearestAircraft))
                 {
                     ref var aircraftHealth = ref _world.Get<Health>(nearestAircraft);
                     aircraftHealth.Current -= aaDamage;
                 }
-
-                // Spawn tracer projectile for VISUAL EFFECT only (no collision damage)
-                Vector3 aaFirePos = t.Position + Vector3.UnitY * 15f; // Fire from above deck
-                Vector3 dir = Vector3.Normalize(nearestPos - aaFirePos);
-                float speed = 400f;
-
-                // Small bright yellow tracer
-                _world.Create(
-                    new Transform(aaFirePos) { Scale = new Vector3(2f) },
-                    new MeshRenderer("sphere") { 
-                        Color = new Vector4(1f, 0.9f, 0.3f, 1f), // Bright yellow tracer
-                        ShaderId = "unlit" 
-                    },
-                    new RigidBody(BodyType.Dynamic, 0.1f) { InitialVelocity = dir * speed },
-                    new Lifetime(nearestDist / speed + 0.3f) // Tracer lifetime
-                );
             });
         }
     }

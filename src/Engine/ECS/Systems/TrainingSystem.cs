@@ -59,6 +59,42 @@ namespace Engine.ECS.Systems
                     p.LastReward -= damage * 2.0f; // 2x penalty for taking damage
                     p.CumulativeReward -= damage * 2.0f;
                     p.LastHealth = h.Current;
+                    
+                    // 🧠 NEAR-DEATH EXPERIENCE — massive learning event!
+                    float hpRatio = h.Current / h.Max;
+                    if (hpRatio < 0.25f && _world.Has<AIBehavior>(e))
+                    {
+                        ref var ai = ref _world.Get<AIBehavior>(e);
+                        ai.BraveryScore = Math.Clamp(ai.BraveryScore - 0.20f, 0.1f, 1);
+                        ai.PreferredEngageDistance = Math.Clamp(ai.PreferredEngageDistance + 3.0f, 8, 25);
+                    }
+                }
+                // 🧠 HEALTH RECOVERY REWARD — reward healing yourself!
+                else if (h.Current > p.LastHealth)
+                {
+                    p.CumulativeReward += 20.0f; // Reward for gaining health
+                    p.LastHealth = h.Current;
+                }
+                
+                // 🧠 SURVIVAL TIME REWARD — +5 points/sec for staying alive!
+                p.CumulativeReward += 5.0f * dt;
+                
+                // 🧠 LOW HP PENALTY — constant pressure to heal!
+                if (h.Current / h.Max < 0.40f)
+                    p.CumulativeReward -= 2.0f * dt;
+                
+                // 🧠 Feature #37: HIGH HP BONUS — reward staying healthy!
+                if (h.Current / h.Max > 0.80f)
+                    p.CumulativeReward += 1.0f * dt;
+                
+                // 🧠 Feature #39: PERSONALITY RECOVERY DRIFT — slowly normalize!
+                if (_world.Has<AIBehavior>(e))
+                {
+                    ref var ai = ref _world.Get<AIBehavior>(e);
+                    // Slowly drift toward neutral personality (prevents permanent trauma)
+                    ai.BraveryScore += (0.5f - ai.BraveryScore) * 0.01f * dt;
+                    ai.AccuracyConfidence += (0.5f - ai.AccuracyConfidence) * 0.005f * dt;
+                    ai.PreferredEngageDistance += (15.0f - ai.PreferredEngageDistance) * 0.005f * dt;
                 }
             });
 
@@ -79,7 +115,45 @@ namespace Engine.ECS.Systems
             bool requestReset = false;
             string reason = "";
 
-            if (playerDead) { requestReset = true; reason = "Player Died"; } 
+            if (playerDead) 
+            { 
+                requestReset = true; reason = "Player Died"; 
+                // 🧠 BRAIN: Death penalty — extra penalty near elites/bosses!
+                _world.Query(in playerQuery, (Entity pe, ref Player p, ref Transform pt) => {
+                    p.CumulativeReward -= 200.0f; // Base death penalty
+                    Vector3 deathPos = pt.Position;
+                    float extraPenalty = 0;
+                    // Extra penalty if died near elite/boss enemies
+                    _world.Query(new QueryDescription().WithAll<Enemy, Transform, Health>(), 
+                        (ref Enemy e, ref Transform et, ref Health eh) => {
+                        if (eh.IsDead || Vector3.DistanceSquared(deathPos, et.Position) > 30f * 30f) return;
+                        if (e.IsElite) extraPenalty += 150.0f;
+                        if (e.IsBoss)  extraPenalty += 300.0f;
+                    });
+                    p.CumulativeReward -= extraPenalty;
+                    
+                    // 🧠📚 ADAPTIVE LEARNING — death penalty to personality!
+                    if (_world.Has<AIBehavior>(pe))
+                    {
+                        ref var ai = ref _world.Get<AIBehavior>(pe);
+                        ai.BraveryScore = Math.Clamp(ai.BraveryScore - 0.15f, 0.1f, 1);  // Learn caution
+                        ai.AccuracyConfidence = Math.Clamp(ai.AccuracyConfidence - 0.10f, 0.1f, 1);
+                        ai.PreferredEngageDistance = Math.Clamp(ai.PreferredEngageDistance + 2.0f, 8, 25);
+                        ai.DeathsTotal++;
+                        
+                        // 🧠 Feature #38: WEAPON PREFERENCE — penalize weapon if it didn't save us!
+                        if (_world.Has<WeaponTier>(pe)) {
+                            var wt = _world.Get<WeaponTier>(pe);
+                            // Dying with melee weapon = learn to prefer ranged
+                            if (wt.Type == WeaponType.Shotgun || wt.Type == WeaponType.Standard)
+                                ai.PreferredEngageDistance = Math.Clamp(ai.PreferredEngageDistance + 1.0f, 8, 25);
+                        }
+                        
+                        Console.WriteLine($"[BRAIN] 🧠 P{p.PlayerId} died! Bravery→{ai.BraveryScore:F2} Dist→{ai.PreferredEngageDistance:F0}u (learning caution)");
+                        ai.KillsThisLife = 0;
+                    }
+                });
+            } 
             if (targetDead) { requestReset = true; reason = "Target Eliminated"; }
             if (_timeSinceLastReset > MAX_EPISODE_TIME) { requestReset = true; reason = "Timeout"; }
 
@@ -93,6 +167,16 @@ namespace Engine.ECS.Systems
                         float efficiencyBonus = Math.Max(0, (MAX_EPISODE_TIME - _timeSinceLastReset) * 10.0f);
                         p.LastReward += 500.0f + efficiencyBonus;
                         p.CumulativeReward += 500.0f + efficiencyBonus;
+                        
+                        // 🧠📚 ADAPTIVE LEARNING — win bonus to personality!
+                        if (_world.Has<AIBehavior>(pe))
+                        {
+                            ref var ai = ref _world.Get<AIBehavior>(pe);
+                            ai.BraveryScore = Math.Clamp(ai.BraveryScore + 0.10f, 0.1f, 1);
+                            ai.AccuracyConfidence = Math.Clamp(ai.AccuracyConfidence + 0.05f, 0.1f, 1);
+                            ai.PreferredEngageDistance = Math.Clamp(ai.PreferredEngageDistance - 1.0f, 8, 25);
+                            Console.WriteLine($"[BRAIN] 🧠 P{p.PlayerId} WON! Bravery→{ai.BraveryScore:F2} Dist→{ai.PreferredEngageDistance:F0}u (growing confident)");
+                        }
                     });
 
                     _consecutiveWins++;

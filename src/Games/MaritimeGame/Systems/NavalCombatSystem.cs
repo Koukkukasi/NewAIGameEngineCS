@@ -11,17 +11,31 @@ namespace MaritimeGame.Systems
         private World _world;
         private Random _rnd = new Random();
         private const float GRAVITY = 10.0f; // Matches PhysicsSystem
+        private float _secondaryTimer = 0f; // BB secondary battery cooldown
+
+        private readonly QueryDescription _turretQuery;
+        private readonly QueryDescription _mainShipQuery;
+        private readonly QueryDescription _aaQuery;
+        private readonly QueryDescription _aircraftQuery;
+        private readonly QueryDescription _torpedoQuery;
+        private readonly QueryDescription _torpedoTargetQuery;
 
         public NavalCombatSystem(World world)
         {
             _world = world;
+            _turretQuery = new QueryDescription().WithAll<ShipDetail, Transform>();
+            _mainShipQuery = new QueryDescription().WithAll<ShipComponent, Weapon, Transform, RigidBody, Faction>();
+            _aaQuery = new QueryDescription().WithAll<ShipComponent, Weapon, Transform, Faction, Health>();
+            _aircraftQuery = new QueryDescription().WithAll<AircraftComponent, Transform, Health>();
+            _torpedoQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health, Weapon, Faction>();
+            _torpedoTargetQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
         }
 
         public void Update(float dt)
         {
             // PRE-COLLECT turret data per ship (position + barrel count)
             var shipTurretMap = new System.Collections.Generic.Dictionary<int, System.Collections.Generic.List<(Vector3 pos, int barrels)>>();
-            var turretQuery = new QueryDescription().WithAll<ShipDetail, Transform>();
+            var turretQuery = _turretQuery;
             _world.Query(in turretQuery, (ref ShipDetail td, ref Transform tt) =>
             {
                 if (!td.IsTurret) return;
@@ -31,7 +45,7 @@ namespace MaritimeGame.Systems
                 shipTurretMap[parentId].Add((tt.Position, td.BarrelCount));
             });
 
-            var query = new QueryDescription().WithAll<ShipComponent, Weapon, Transform, RigidBody, Faction>();
+            var query = _mainShipQuery;
             
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Weapon weapon, ref Transform t, ref RigidBody rb, ref Faction faction) =>
             {
@@ -133,6 +147,21 @@ namespace MaritimeGame.Systems
                     
                     // Apply scatter
                     float scatter = (1.0f - accuracy) * moraleMultiplier;
+                    
+                    // 🚩 SIGNAL FLAG: ACCURACY_BOOST — 30% tighter groupings
+                    if (ship.AccuracyBoostTimer > 0)
+                    {
+                        scatter *= 0.7f;
+                        ship.AccuracyBoostTimer -= dt;
+                    }
+                    
+                    // 🔧 SUBSYSTEM DAMAGE: Damaged fire control degrades accuracy
+                    if (_world.Has<ShipSubsystems>(e))
+                    {
+                        var subsys = _world.Get<ShipSubsystems>(e);
+                        scatter /= Math.Max(0.1f, subsys.AccuracyFactor); // AccuracyFactor 1.0=perfect, 0.0=broken → infinite scatter
+                    }
+                    
                     Vector3 scatterOffset = new Vector3(
                         (float)(_rnd.NextDouble() - 0.5) * scatter * dist * 0.1f,
                         0,
@@ -144,6 +173,9 @@ namespace MaritimeGame.Systems
                 // Range Check (use original distance to actual target, not lead point)
                 float actualDist = Vector3.Distance(myPos, targetTransform.Position);
                 if (actualDist > weapon.Range) return;
+                
+                // 📦 AMMO CHECK — out of ammo? Can't fire!
+                if (weapon.AmmoCount == 0) return; // -1 = unlimited, 0 = depleted
 
                 // 🌊 SUBMARINE: Surface when firing!
                 if (ship.Type == ShipType.Submarine)
@@ -192,6 +224,13 @@ namespace MaritimeGame.Systems
                 }
                 weapon.Cooldown = weapon.FireRate + ((float)_rnd.NextDouble() * 0.2f);
                 
+                // 🔧 SUBSYSTEM DAMAGE: Damaged weapons slow reload
+                if (_world.Has<ShipSubsystems>(e))
+                {
+                    var subsys = _world.Get<ShipSubsystems>(e);
+                    weapon.Cooldown /= Math.Max(0.1f, subsys.FireRateFactor); // FireRateFactor 1.0=normal, 0.0=broken → 10x slower reload
+                }
+                
                 // 📦 AMMO DEPLETION — each salvo costs 1 ammo
                 if (weapon.AmmoCount > 0)
                 {
@@ -208,6 +247,59 @@ namespace MaritimeGame.Systems
                     BattleLog.Add($"⚓ {FleetHelper.GetFleetLabel(ship.FleetId)} {ship.Type} launched torpedo!", BattleLogType.Launch);
                 }
             });
+
+            // === BB/CA SECONDARY BATTERY 🔫 ===
+            // Battleships and Cruisers fire lighter guns at nearby enemies (DDs, TBs rushing in)
+            _secondaryTimer += dt;
+            if (_secondaryTimer >= 9.0f) // Secondary guns every 9 seconds
+            {
+                _secondaryTimer = 0;
+                _world.Query(in _mainShipQuery, (Entity e, ref ShipComponent ship, ref Weapon weapon, ref Transform t, ref RigidBody rb, ref Faction faction) =>
+                {
+                    if (ship.Type != ShipType.Battleship && ship.Type != ShipType.Cruiser) return;
+                    if (ship.IsSinking) return;
+                    if (ship.TargetShipEntity == Entity.Null || !_world.IsAlive(ship.TargetShipEntity)) return;
+
+                    var targetTransform = _world.Get<Transform>(ship.TargetShipEntity);
+                    var targetPos = targetTransform.Position;
+                    float dist = Vector3.Distance(t.Position, targetPos);
+
+                    // Secondary guns only fire at close range (< 2500u)
+                    if (dist > 2500.0f) return;
+
+                    // BB: 4 barrels × 120 dmg, CA: 2 barrels × 80 dmg
+                    int barrelCount = ship.Type == ShipType.Battleship ? 4 : 2;
+                    float shellDamage = ship.Type == ShipType.Battleship ? 120.0f : 80.0f;
+
+                    Vector3 forward = Vector3.Transform(Vector3.UnitZ, t.Rotation);
+                    forward.Y = 0;
+                    if (forward.LengthSquared() > 0.01f) forward = Vector3.Normalize(forward);
+                    Vector3 sideDir = Vector3.Cross(forward, Vector3.UnitY);
+
+                    for (int b = 0; b < barrelCount; b++)
+                    {
+                        float xOff = (b - (barrelCount - 1) * 0.5f) * 4.0f;
+                        Vector3 barrelPos = t.Position + Vector3.UnitY * 12f + sideDir * xOff;
+
+                        // Fire lighter projectile directly
+                        Vector3 dir = Vector3.Normalize(targetPos - barrelPos);
+                        float speed = weapon.ProjectileSpeed * 1.2f; // Faster, flatter trajectory
+                        Vector3 vel = dir * speed;
+                        vel.Y = Math.Max(vel.Y, dist * 0.001f + 1.0f); // Light arc
+
+                        // Add spread
+                        vel.X += ((float)_rnd.NextDouble() - 0.5f) * 40f;
+                        vel.Z += ((float)_rnd.NextDouble() - 0.5f) * 40f;
+
+                        _world.Create(
+                            new Transform(barrelPos) { Scale = new Vector3(1.5f, 1.5f, 3.0f) },
+                            new Projectile(e.Id, e.Id, faction.Type, shellDamage, true, vel, 2.0f),
+                            new MeshRenderer("cube") { Color = new Vector4(1.0f, 0.9f, 0.5f, 0.8f), ShaderId = "unlit" },
+                            new Lifetime(8.0f)
+                        );
+                    }
+                });
+            }
 
             // === ANTI-AIR COMBAT ✈️🔫 ===
             UpdateAntiAir(dt);
@@ -274,7 +366,7 @@ namespace MaritimeGame.Systems
             {
                 case ShipType.Battleship:
                     // 💥 Heavy shells — warm orange, moderate glow
-                    scale = 3.5f;
+                    scale = 10.0f;
                     color = FleetHelper.IsRedSide(ship.FleetId) 
                         ? new Vector4(1.0f, 0.6f, 0.2f, 1.0f)   // Red fleet: fiery orange
                         : new Vector4(0.4f, 0.7f, 1.0f, 1.0f);  // Blue fleet: bright blue
@@ -282,7 +374,7 @@ namespace MaritimeGame.Systems
                     break;
                 case ShipType.Cruiser:
                     // 🔵 Medium shells
-                    scale = 2.5f;
+                    scale = 7.0f;
                     color = FleetHelper.IsRedSide(ship.FleetId)
                         ? new Vector4(1.0f, 0.4f, 0.3f, 1.0f)   // Red fleet: red
                         : new Vector4(0.3f, 0.6f, 0.9f, 1.0f);  // Blue fleet: steel blue
@@ -290,14 +382,14 @@ namespace MaritimeGame.Systems
                     break;
                 case ShipType.Destroyer:
                     // 🟢 Fast tracers
-                    scale = 1.5f;
+                    scale = 5.0f;
                     color = FleetHelper.IsRedSide(ship.FleetId)
                         ? new Vector4(1.0f, 0.5f, 0.5f, 1.0f)   // Red fleet: pink-red
                         : new Vector4(0.5f, 1.0f, 0.5f, 1.0f);  // Blue fleet: green tracers
                     shaderId = "unlit";
                     break;
                 default:
-                    scale = 2.0f;
+                    scale = 6.0f;
                     color = FleetHelper.IsRedSide(ship.FleetId) ? new Vector4(1, 0.3f, 0.1f, 1) : new Vector4(0.3f, 0.5f, 1, 1);
                     shaderId = "lit";
                     break;
@@ -306,7 +398,7 @@ namespace MaritimeGame.Systems
             // ⚓ TORPEDO LOGIC ⚓
             if (weapon.Type == WeaponType.Torpedo)
             {
-                scale = 1.5f;
+                scale = 3.0f;
                 color = new Vector4(0.1f, 0.4f, 0.4f, 1.0f); // Dark teal
                 targetHeight = 3.0f; // Waterline — visible against ship hulls
                 shaderId = "lit";
@@ -314,7 +406,7 @@ namespace MaritimeGame.Systems
 
             // Create Projectile Entity
             Vector3 scaleVec = new Vector3(scale);
-            if (weapon.Type == WeaponType.Torpedo) scaleVec = new Vector3(0.5f, 0.5f, 4.0f); // Long and thin
+            if (weapon.Type == WeaponType.Torpedo) scaleVec = new Vector3(2.0f, 2.0f, 8.0f); // Visible at naval zoom
 
             _world.Create(
                 new Transform(muzzlePos) { Scale = scaleVec, Rotation = Quaternion.CreateFromRotationMatrix(Matrix4x4.CreateWorld(Vector3.Zero, Vector3.Normalize(finalVelocity), Vector3.UnitY)) },
@@ -323,43 +415,15 @@ namespace MaritimeGame.Systems
                 new Lifetime(15.0f)
             );
 
-            // Muzzle Flash / Splash 💥 or 💦
-            if (weapon.Type == WeaponType.Torpedo)
+            // Muzzle Flash 💥 (torpedo gets no flash, guns get one flash entity)
+            if (weapon.Type != WeaponType.Torpedo)
             {
-                 // SPLASH 💦
-                 _world.Create(
-                    new Transform(muzzlePos) { Scale = new Vector3(4.0f) },
-                    new MeshRenderer("sphere") { Color = new Vector4(0.8f, 0.9f, 1.0f, 0.6f), ShaderId = "unlit" },
-                    new Lifetime(0.5f)
-                );
-            }
-            else
-            {
-                // Enhanced Muzzle Flash 💥 + SHOCKWAVE RING
                 float flashScale = (ship.Type == ShipType.Battleship) ? 10.0f : (weapon.Type == WeaponType.HeavyCannon ? 6.0f : 3.5f);
                 Vector3 flashPos = muzzlePos + Vector3.Normalize(finalVelocity) * 5f;
-                
-                // Primary flash — bright sphere
                 _world.Create(
                     new Transform(flashPos) { Scale = new Vector3(flashScale) },
-                    new MeshRenderer("sphere") { Color = new Vector4(1f, 0.95f, 0.6f, 0.95f), ShaderId = "unlit" },
-                    new Lifetime(0.12f)
-                );
-                
-                // Shockwave ring + afterglow removed for performance
-            }
-
-            // Smoke Puffs 💨 — 1 per shot
-            {
-                Vector3 particleVel = finalVelocity * 0.1f + new Vector3((float)_rnd.NextDouble()-0.5f, (float)_rnd.NextDouble()*1.5f, (float)_rnd.NextDouble()-0.5f) * 8f;
-                float pScale = 1.5f + (float)_rnd.NextDouble() * 1.5f;
-                if (ship.Type == ShipType.Battleship) pScale *= 1.3f;
-
-                _world.Create(
-                    new Transform(muzzlePos) { Scale = new Vector3(pScale) },
-                    new MeshRenderer("sphere") { Color = new Vector4(0.7f, 0.7f, 0.7f, 0.4f), ShaderId = "unlit" },
-                    new Particle(particleVel, new Vector4(0, 0, 0, -0.3f), 1.0f, -0.02f),
-                    new Lifetime(1.0f)
+                    new MeshRenderer("cube") { Color = new Vector4(1f, 0.95f, 0.6f, 0.95f), ShaderId = "unlit" },
+                    new Lifetime(0.1f)
                 );
             }
         }
@@ -368,8 +432,8 @@ namespace MaritimeGame.Systems
         // Cruisers and Carriers with AntiAir weapons target enemy aircraft
         private void UpdateAntiAir(float dt)
         {
-            var aaQuery = new QueryDescription().WithAll<ShipComponent, Weapon, Transform, Faction, Health>();
-            var aircraftQuery = new QueryDescription().WithAll<AircraftComponent, Transform, Health>();
+            var aaQuery = _aaQuery;
+            var aircraftQuery = _aircraftQuery;
 
             _world.Query(in aaQuery, (Entity e, ref ShipComponent ship, ref Weapon weapon, ref Transform t, ref Faction faction, ref Health h) =>
             {
@@ -409,9 +473,8 @@ namespace MaritimeGame.Systems
                 Vector3 muzzlePos = t.Position + Vector3.UnitY * 5.0f;
                 Vector3 dir = Vector3.Normalize(nearestPos - muzzlePos);
 
-                // Yellow/orange tracer rounds — burst of 3
-                Vector4 tracerColor = new Vector4(1.0f, 0.9f, 0.2f, 1.0f);
-                for (int burst = 0; burst < 3; burst++)
+                // Yellow/orange tracer rounds — burst of 2 (reduced from 5)
+                for (int burst = 0; burst < 2; burst++)
                 {
                     Vector3 spread = new Vector3(
                         ((float)_rnd.NextDouble() - 0.5f) * 0.3f,
@@ -419,8 +482,13 @@ namespace MaritimeGame.Systems
                         ((float)_rnd.NextDouble() - 0.5f) * 0.3f);
                     Vector3 velocity = (dir + spread) * weapon.ProjectileSpeed;
 
+                    // Alternating red/yellow tracers for visual punch
+                    Vector4 tracerColor = (burst % 2 == 0)
+                        ? new Vector4(1.0f, 0.9f, 0.2f, 1.0f)   // Yellow
+                        : new Vector4(1.0f, 0.3f, 0.1f, 1.0f);  // Red
+
                     _world.Create(
-                        new Transform(muzzlePos) { Scale = new Vector3(4.0f) }, // BIG visible tracers
+                        new Transform(muzzlePos + dir * (burst * 3f)) { Scale = new Vector3(8.0f) },
                         new MeshRenderer("sphere") { Color = tracerColor, ShaderId = "unlit" },
                         new Projectile(ship.FleetId, e.Id, faction.Type, weapon.Damage,
                             isBallistic: false, velocity: velocity, targetHeight: nearestPos.Y),
@@ -428,25 +496,40 @@ namespace MaritimeGame.Systems
                     );
                 }
 
-                // 💥 AA Muzzle flash + tracer streaks
+                // 💥 AA Muzzle flash
                 _world.Create(
-                    new Transform(muzzlePos) { Scale = new Vector3(6.0f) },
+                    new Transform(muzzlePos) { Scale = new Vector3(12.0f) },
                     new MeshRenderer("sphere") { Color = new Vector4(1.0f, 0.8f, 0.3f, 0.9f), ShaderId = "unlit" },
                     new Lifetime(0.12f)
                 );
                 
-                // AA tracer streaks — visible trails behind each round
-                for (int s = 0; s < 2; s++)
+                // 💣 FLAK BURST — black puff near enemy aircraft for atmosphere
+                if (nearestDist < weapon.Range * 0.8f)
                 {
-                    Vector3 streakPos = muzzlePos + dir * (s * 8f);
+                    Vector3 flakPos = nearestPos + new Vector3(
+                        ((float)_rnd.NextDouble() - 0.5f) * 40f,
+                        ((float)_rnd.NextDouble() - 0.5f) * 20f,
+                        ((float)_rnd.NextDouble() - 0.5f) * 40f);
+                    _world.Create(
+                        new Transform(flakPos) { Scale = new Vector3(8.0f) },
+                        new MeshRenderer("sphere") { Color = new Vector4(0.15f, 0.15f, 0.15f, 0.5f), ShaderId = "unlit" },
+                        new Particle(Vector3.UnitY * 1.5f, new Vector4(0.05f, 0.05f, 0.05f, -0.1f), 4.0f, -0.3f),
+                        new Lifetime(2.5f)
+                    );
+                }
+
+                // AA tracer streaks — reduced to 1 (was 3)
+                for (int s = 0; s < 1; s++)
+                {
+                    Vector3 streakPos = muzzlePos + dir * (s * 10f);
                     Vector4 streakColor = (s % 2 == 0) 
                         ? new Vector4(1.0f, 0.2f, 0.1f, 0.8f)   // Red tracer
                         : new Vector4(1.0f, 0.9f, 0.2f, 0.8f);  // Yellow tracer
                     _world.Create(
-                        new Transform(streakPos) { Scale = new Vector3(1.5f, 1.5f, 3.0f) },
+                        new Transform(streakPos) { Scale = new Vector3(2.0f, 2.0f, 4.0f) },
                         new MeshRenderer("sphere") { Color = streakColor, ShaderId = "unlit" },
                         new Particle(dir * weapon.ProjectileSpeed * 0.8f, new Vector4(0, 0, 0, -0.5f), 0, -0.02f),
-                        new Lifetime(0.4f)
+                        new Lifetime(0.5f)
                     );
                 }
 
@@ -462,10 +545,10 @@ namespace MaritimeGame.Systems
         private void ProcessTorpedoSalvos(float dt)
         {
             _torpedoSalvoTimer += dt;
-            if (_torpedoSalvoTimer < 20.0f) return; // Torpedo reload every 20s
+            if (_torpedoSalvoTimer < 15.0f) return; // Torpedo reload every 15s
             _torpedoSalvoTimer = 0;
             
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health, Weapon, Faction>();
+            var query = _torpedoQuery;
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref Weapon w, ref Faction faction) =>
             {
                 if (ship.IsSinking || h.IsDead) return;
@@ -476,7 +559,8 @@ namespace MaritimeGame.Systems
                 Vector3 bestTarget = Vector3.Zero;
                 bool foundTarget = false;
                 
-                var targetQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+                // Reuse cached query for torpedo target scan
+                var targetQuery = _torpedoTargetQuery;
                 Vector3 myPos = t.Position;
                 int myFleet = ship.FleetId;
                 
@@ -502,8 +586,8 @@ namespace MaritimeGame.Systems
                     _ => 2 // Destroyer
                 };
                 
-                float torpDmg = ship.Type == ShipType.Submarine ? 300.0f : 200.0f;
-                float torpSpeed = 400.0f;
+                float torpDmg = ship.Type == ShipType.Submarine ? 200.0f : 150.0f; // Reduced — spread compensates
+                float torpSpeed = 350.0f; // Slightly slower for visibility
                 float spreadAngle = 0.15f; // radians between torpedoes
                 
                 Vector3 baseDir = Vector3.Normalize(bestTarget - myPos);
@@ -523,23 +607,40 @@ namespace MaritimeGame.Systems
                     
                     Vector3 torpVel = torpDir * torpSpeed;
                     Vector3 spawnPos = myPos + torpDir * 15f;
-                    spawnPos.Y = -1.0f; // Just below waterline
+                    spawnPos.Y = 0.5f; // Just above waterline — visible!
                     
                     _world.Create(
-                        new Transform(spawnPos) { Scale = new Vector3(1.5f, 1.0f, 4.0f) },
-                        new MeshRenderer("cube") { Color = new Vector4(0.7f, 0.7f, 0.7f, 0.6f), ShaderId = "unlit" },
+                        new Transform(spawnPos) { Scale = new Vector3(3.0f, 2.0f, 8.0f) }, // BIG visible torpedo
+                        new MeshRenderer("cube") { Color = new Vector4(0.6f, 0.6f, 0.6f, 0.8f), ShaderId = "unlit" },
                         new Projectile(ship.FleetId, e.Id, faction.Type, torpDmg, 
-                            isBallistic: false, velocity: torpVel, targetHeight: -1.0f),
-                        new Lifetime(20.0f) // Long travel time
+                            isBallistic: false, velocity: torpVel, targetHeight: 0.5f),
+                        new Lifetime(25.0f) // Long travel time
                     );
                     
-                    // Wake trail particle for each torpedo
+                    // 🌊 TORPEDO LAUNCH SPLASH — reduced to 1 (was 3)
+                    for (int p = 0; p < 1; p++)
+                    {
+                        float splashAngle = _rnd.NextSingle() * MathF.PI * 2f;
+                        Vector3 splashVel = new Vector3(
+                            MathF.Cos(splashAngle) * (5f + _rnd.NextSingle() * 8f),
+                            8f + _rnd.NextSingle() * 12f,
+                            MathF.Sin(splashAngle) * (5f + _rnd.NextSingle() * 8f));
+                        _world.Create(
+                            new Transform(spawnPos + Vector3.UnitY * 1f) { Scale = new Vector3(3f + _rnd.NextSingle() * 2f) },
+                            new MeshRenderer("sphere") { Color = new Vector4(0.7f, 0.85f, 1.0f, 0.6f), ShaderId = "unlit" },
+                            new Particle(splashVel, new Vector4(0, 0, 0, -0.3f), 1.5f, -0.5f),
+                            new Lifetime(1.2f)
+                        );
+                    }
+                    // Foam ring on water surface
                     _world.Create(
-                        new Transform(spawnPos) { Scale = new Vector3(0.5f, 0.3f, 2.0f) },
-                        new MeshRenderer("cube") { Color = new Vector4(1.0f, 1.0f, 1.0f, 0.3f), ShaderId = "unlit" },
-                        new Particle(torpVel * 0.5f, new Vector4(0, 0, 0, -0.05f), 5.0f, -0.1f),
-                        new Lifetime(5.0f)
+                        new Transform(new Vector3(spawnPos.X, 0.2f, spawnPos.Z)) { Scale = new Vector3(6f, 0.3f, 6f) },
+                        new MeshRenderer("sphere") { Color = new Vector4(0.9f, 0.95f, 1.0f, 0.5f), ShaderId = "unlit" },
+                        new Particle(Vector3.Zero, new Vector4(0, 0, 0, -0.15f), 8.0f, 0),
+                        new Lifetime(2.0f)
                     );
+
+                    // Wake trail removed — torpedo cube itself is visible enough
                 }
                 
                 string label = ship.Type == ShipType.Submarine ? "Sub" : ship.Type.ToString();

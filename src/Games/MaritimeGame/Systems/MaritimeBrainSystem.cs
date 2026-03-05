@@ -1,457 +1,564 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Numerics;
 using Arch.Core;
-using Engine;
-using Engine.ECS.Systems;
-using Engine.Networking;
 using Shared;
 using Shared.Components;
-using Silk.NET.Input;
+using Engine.ECS.Systems;
+using Engine.Networking;
 
 namespace MaritimeGame.Systems
 {
     /// <summary>
-    /// Admiral personality/doctrine — determines strategic tendencies
+    /// MaritimeBrainSystem — Central ECS system bridging RL Brain ↔ Engine.
+    /// 
+    /// Responsibilities:
+    ///   1. BUILD rich EngineState observations per-fleet (Step 4: allies, bearings, cooldowns)
+    ///   2. COMPUTE reward signals per-fleet (Step 2: damage dealt/taken, ships sunk, fleet survival)
+    ///   3. APPLY brain commands (Step 1: DQN, Step 5: hybrid, Step 7: multi-ship)
+    ///   4. OVERRIDE authority — detach brain-controlled ships from formation AI (Authority Override)
+    /// 
+    /// Protocol:
+    ///   - Client 0 (RED) controls Fleet 1, Client 1 (BLUE) controls Fleet 3
+    ///   - 10Hz state send, command processing every frame
     /// </summary>
-    public enum AdmiralDoctrine
-    {
-        Aggressive,  // "Who dares wins!" — push forward, accept losses for kills
-        Cautious,    // "Preserve the fleet" — only engage with clear advantage
-        Flanker,     // "Hit them where they ain't" — prefers flanking maneuvers
-        Balanced     // Standard doctrine — adapts based on situation
-    }
-
-    /// <summary>
-    /// Adaptive learning memory for each fleet's admiral — tracks decision outcomes
-    /// </summary>
-    public class AdmiralMemory
-    {
-        public AdmiralDoctrine Doctrine = AdmiralDoctrine.Balanced;
-        public string AdmiralName = "Unknown";
-        public float AggressionBias = 0f;       // -1 = very defensive, +1 = very aggressive
-        public float LastStrength = 1.0f;        // Fleet HP % at last decision
-        public float LastEnemyStrength = 1.0f;   // Enemy HP % at last decision
-        public FleetOrder LastOrder = FleetOrder.HoldPosition;
-        public int WinsFromAdvance = 0;          // Times Advance led to enemy HP drop
-        public int WinsFromRetreat = 0;          // Times Retreat preserved our HP
-        public int LossesFromAdvance = 0;        // Times Advance cost us more HP
-        public int LossesFromRetreat = 0;        // Times Retreat let enemy recover
-        public const float LEARNING_RATE = 0.05f;
-    }
-
     public class MaritimeBrainSystem : ISystem
     {
-        private World _world;
-        private PhysicsSystem _physics;
-        private float _timeSinceLastUpdate = 0;
-        private const float UPDATE_RATE = 0.1f; // 10Hz to Brain
-        private float _admiralTimer = 0;
-        private const float ADMIRAL_INTERVAL = 0.5f; // Admiral evaluates every 0.5s — quick decisions!
-        private int _admiralDecisionCount = 0;
-        private Dictionary<int, AdmiralMemory> _admiralMemory = new(); // fleetId -> memory
+        private readonly World _world;
+        private readonly QueryDescription _shipQuery;
+        private float _stateTimer = 0f;
+        private const float STATE_SEND_INTERVAL = 0.1f; // 10Hz
 
-        public MaritimeBrainSystem(World world, PhysicsSystem physics)
+        // ═══ REWARD TRACKING (per-fleet, frame-over-frame deltas) ═══
+        private readonly Dictionary<int, float> _prevFleetHP = new();        // Previous frame total HP
+        private readonly Dictionary<int, int> _prevFleetAlive = new();       // Previous frame alive count
+        private readonly Dictionary<int, float> _prevEnemyHP = new();        // Previous frame enemy total HP
+        private readonly Dictionary<int, int> _prevEnemyAlive = new();       // Previous frame enemy alive count
+        private readonly Dictionary<int, float> _cumulativeReward = new();   // Running total reward
+
+        // ═══ BRAIN CONTROL STATE ═══
+        private readonly HashSet<int> _brainControlledFleets = new();        // Which fleets have active brains
+
+        // ═══ CURRICULUM TRACKING 🎓 ═══
+        private readonly Dictionary<int, Queue<bool>> _winHistory = new();   // Last N battle results per fleet
+        private readonly Dictionary<int, int> _curriculumStage = new();      // Current difficulty stage per fleet
+        private const int CURRICULUM_WINDOW = 20;                            // Win rate computed over last N battles
+        private static readonly float[] ADVANCE_THRESHOLD = { 0.70f, 0.65f, 0.60f, 0.55f, 1.0f }; // Win rate to advance
+        private static readonly string[] STAGE_NAMES = { "2v2 BB", "4v4 BB+DD", "6v6 BB+DD+CA", "8v8 All Surface", "Full Fleet" };
+        private const int NUM_MACRO_ACTIONS = 7;                             // 0-6 macro actions
+        private const int NUM_RAW_ACTIONS = 18;                              // 9 movement × 2 fire
+        private bool _hasCarrier = false;                                     // Cached per-fleet carrier presence
+
+        public MaritimeBrainSystem(World world)
         {
             _world = world;
-            _physics = physics;
+            _shipQuery = new QueryDescription().WithAll<ShipComponent, Transform, AIBehavior, Health>();
+
+            // Initialize tracking for both fleets
+            foreach (int fleetId in new[] { 1, 3 })
+            {
+                _prevFleetHP[fleetId] = 0;
+                _prevFleetAlive[fleetId] = 0;
+                _prevEnemyHP[fleetId] = 0;
+                _prevEnemyAlive[fleetId] = 0;
+                _cumulativeReward[fleetId] = 0;
+            }
+
+            Console.WriteLine("[MaritimeBrain] 🧠 Brain System initialized — awaiting TCP connections on port 5005");
+
+            // Initialize curriculum for both fleets
+            foreach (int fid in new[] { 1, 3 })
+            {
+                _winHistory[fid] = new Queue<bool>();
+                _curriculumStage[fid] = 0;
+            }
         }
 
         public void Update(float dt)
         {
-            _timeSinceLastUpdate += dt;
-            _admiralTimer += dt;
+            // 1. PROCESS INCOMING COMMANDS (every frame for responsiveness)
+            ProcessBrainCommands();
 
-            // 🧠 AUTONOMOUS ADMIRAL AI — Runs for BOTH fleets independently (no network needed)
-            if (_admiralTimer >= ADMIRAL_INTERVAL)
+            // 2. BUILD & SEND STATE (throttled to 10Hz)
+            _stateTimer += dt;
+            if (_stateTimer >= STATE_SEND_INTERVAL)
             {
-                _admiralTimer = 0;
-                UpdateAdmiralAI(1, dt); // Red fleet admiral
-                UpdateAdmiralAI(3, dt); // Blue fleet admiral
+                _stateTimer = 0;
+                SendStateToConnectedBrains(dt);
             }
+        }
 
-            // 1. Process ALL Incoming Commands 📨
-            // We map ClientID -> Latest Command (Last command wins per frame)
-            Dictionary<int, AICommand> frameCommands = new();
+        // ═══════════════════════════════════════════════════════════
+        //   🧠 COMMAND PROCESSING — Read from NetworkManager queue
+        // ═══════════════════════════════════════════════════════════
+
+        private void ProcessBrainCommands()
+        {
             while (true)
             {
                 var netCmd = NetworkManager.GetNextCommand();
                 if (netCmd == null) break;
-                frameCommands[netCmd.Value.ClientId] = netCmd.Value.Command;
-            }
 
-            // --- LOCAL INPUT INJECTION (Client 0 / RED) 🎮 ---
-            try
-            {
-                var inputCtx = GameEngine.Instance?.InputContext;
-                var kb = inputCtx?.Keyboards?.FirstOrDefault();
-                if (kb != null)
+                var cmd = netCmd.Value;
+                int fleetId = ClientIdToFleetId(cmd.ClientId);
+                if (fleetId < 0) continue;
+
+                _brainControlledFleets.Add(fleetId);
+
+                // 🎖️ MACRO-ACTION MODE: Admiral-level strategic orders
+                if (cmd.Command.FleetMacroAction >= 0)
                 {
-                    Vector2 move = Vector2.Zero;
-                    if (kb.IsKeyPressed(Key.W)) move.Y += 1;
-                    if (kb.IsKeyPressed(Key.S)) move.Y -= 1;
-                    if (kb.IsKeyPressed(Key.A)) move.X -= 1;
-                    if (kb.IsKeyPressed(Key.D)) move.X += 1;
-
-                    if (move.LengthSquared() > 0 || kb.IsKeyPressed(Key.Space))
-                    {
-                        frameCommands[0] = new AICommand { 
-                            MoveInput = move,
-                            Shoot = kb.IsKeyPressed(Key.Space)
-                        };
-                    }
+                    ApplyMacroAction(fleetId, cmd.Command);
                 }
-            }
-            catch { /* Input not ready yet */ }
-            
-            // 2. Iterate through all connected Brains
-            foreach (var clientId in NetworkManager.GetConnectedClientIds())
-            {
-                int fleetId = clientId == 0 ? 1 : 3;
-                Entity avatar = Entity.Null;
-                
-                var query = new QueryDescription().WithAll<ShipComponent, Transform, RigidBody, Health>();
-                _world.Query(in query, (Entity e, ref ShipComponent ship) => 
+                // Step 7: Multi-ship control — per-entity commands
+                else if (cmd.Command.FleetCommands != null && cmd.Command.FleetCommands.Count > 0)
                 {
-                    if (ship.FleetId == fleetId && ship.Role == ShipRole.Flagship)
-                        avatar = e;
-                });
-
-                if (avatar == Entity.Null) continue;
-
-                ref var shipComponent = ref _world.Get<ShipComponent>(avatar);
-                ref var transform = ref _world.Get<Transform>(avatar);
-                ref var rb = ref _world.Get<RigidBody>(avatar);
-
-                // 3. APPLY ACTIONS 🧠 -> 🚢
-                if (frameCommands.TryGetValue(clientId, out var cmd))
-                {
-                    if (_world.Has<AIBehavior>(avatar))
-                    {
-                        ref var ai = ref _world.Get<AIBehavior>(avatar);
-                        ai.IsInFormation = false;
-                        ai.HasFormationTarget = false;
-                    }
-
-                    float targetSpeed = cmd.MoveInput.Y * shipComponent.MaxSpeed;
-                    shipComponent.CurrentMomentum = Math.Clamp(targetSpeed, -shipComponent.MaxSpeed, shipComponent.MaxSpeed);
-                    float turn = -cmd.MoveInput.X * shipComponent.TurnRadius * dt;
-                    transform.Rotation *= Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn);
+                    ApplyFleetCommands(fleetId, cmd.Command);
                 }
-
-                // 4. SEND STATE 🚢 -> 🧠
-                if (_timeSinceLastUpdate >= UPDATE_RATE)
+                else
                 {
-                    var state = BuildState(avatar, fleetId, ref transform, ref rb, ref _world.Get<Health>(avatar));
-                    NetworkManager.SendStateToClient(clientId, state);
-                }
-            }
-            
-            if (_timeSinceLastUpdate >= UPDATE_RATE) _timeSinceLastUpdate = 0;
-
-            // --- LOCAL WASD (Client 0) WITHOUT NETWORK ---
-            if (frameCommands.ContainsKey(0) && !NetworkManager.GetConnectedClientIds().Contains(0))
-            {
-                int fleetId = 1;
-                Entity avatar = Entity.Null;
-                var localQuery = new QueryDescription().WithAll<ShipComponent, Transform, RigidBody, Health>();
-                _world.Query(in localQuery, (Entity e, ref ShipComponent ship) => 
-                {
-                    if (ship.FleetId == fleetId && ship.Role == ShipRole.Flagship)
-                        avatar = e;
-                });
-
-                if (avatar != Entity.Null)
-                {
-                    ref var shipComp = ref _world.Get<ShipComponent>(avatar);
-                    ref var transform = ref _world.Get<Transform>(avatar);
-                    var cmd = frameCommands[0];
-
-                    if (_world.Has<AIBehavior>(avatar))
-                    {
-                        ref var ai = ref _world.Get<AIBehavior>(avatar);
-                        ai.IsInFormation = false;
-                        ai.HasFormationTarget = false;
-                    }
-
-                    float targetSpeed = cmd.MoveInput.Y * shipComp.MaxSpeed;
-                    shipComp.CurrentMomentum = Math.Clamp(targetSpeed, -shipComp.MaxSpeed, shipComp.MaxSpeed);
-                    float turn = -cmd.MoveInput.X * shipComp.TurnRadius * 0.016f;
-                    transform.Rotation *= Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn);
+                    // Raw movement control — apply to flagship
+                    ApplyAdmiralCommand(fleetId, cmd.Command);
                 }
             }
         }
 
-        // ═══════════════════════════════════════════════════════════
-        //   🧠 AUTONOMOUS AI ADMIRAL — Strategic fleet-level decisions
-        // ═══════════════════════════════════════════════════════════
-
-        private void UpdateAdmiralAI(int fleetId, float dt)
+        /// <summary>
+        /// Apply admiral-level command to the fleet flagship.
+        /// Step 5 (Hybrid): Brain controls movement, turrets keep auto-firing.
+        /// </summary>
+        private void ApplyAdmiralCommand(int fleetId, AICommand cmd)
         {
-            // --- GET/CREATE ADMIRAL MEMORY (with distinct personalities!) ---
-            if (!_admiralMemory.ContainsKey(fleetId))
-            {
-                var mem2 = new AdmiralMemory();
-                if (fleetId == 1) // Red Fleet
-                {
-                    mem2.Doctrine = AdmiralDoctrine.Aggressive;
-                    mem2.AdmiralName = "Tanaka";
-                    mem2.AggressionBias = 0.3f; // Starts bold
-                }
-                else // Blue Fleet
-                {
-                    mem2.Doctrine = AdmiralDoctrine.Cautious;
-                    mem2.AdmiralName = "Spruance";
-                    mem2.AggressionBias = -0.2f; // Starts defensive
-                }
-                _admiralMemory[fleetId] = mem2;
-            }
-            var mem = _admiralMemory[fleetId];
+            // Two-pass approach to avoid nested ref captures (CS1628)
+            int targetEntityIdToAssign = cmd.TargetEntityId;
+            Entity foundTarget = Entity.Null;
 
-            // --- FOG OF WAR CHECK 🔭 ---
-            // Admiral can only make strategic combat decisions AFTER scouts detect the enemy
-            bool detected = FleetCommandSystem.EnemyDetected.TryGetValue(fleetId, out bool d) && d;
-            if (!detected)
+            // Pass 1: Find target entity if targeting override is active
+            if (targetEntityIdToAssign >= 0)
             {
-                // Fleet hasn't found the enemy yet — hold position, let scouts search
-                _world.Query(new QueryDescription().WithAll<ShipComponent, Transform, AIBehavior, Health>(),
-                    (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
+                _world.Query(in _shipQuery, (Entity te, ref ShipComponent ts, ref Transform tt, ref AIBehavior tai, ref Health th) =>
+                {
+                    if (te.Id == targetEntityIdToAssign && !th.IsDead)
                     {
-                        if (ship.FleetId == fleetId && !h.IsDead)
-                            ship.CurrentOrder = FleetOrder.HoldPosition;
-                    });
-
-                _admiralDecisionCount++;
-                if (_admiralDecisionCount % 10 == 0)
-                {
-                    string label = FleetHelper.GetFleetLabel(fleetId);
-                    BattleLog.Add($"🧠 Admiral {label}: SEARCHING — scouts deployed, awaiting contact", BattleLogType.Info);
-                }
-                return;
+                        foundTarget = te;
+                    }
+                });
             }
 
-            // --- GATHER FLEET STRENGTH ---
-            int myShips = 0, myCapitals = 0;
-            float myTotalHP = 0, myMaxHP = 0;
-            int enemyFleetId = FleetHelper.GetEnemyShipFleetId(fleetId);
-            int enemyShips = 0, enemyCapitals = 0;
-            float enemyTotalHP = 0, enemyMaxHP = 0;
-            float distToEnemy = float.MaxValue;
-            Vector3 myCenter = Vector3.Zero, enemyCenter = Vector3.Zero;
-
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, AIBehavior, Health>();
-            _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
+            // Pass 2: Apply commands to flagship
+            _world.Query(in _shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
             {
-                if (h.IsDead) return;
+                if (ship.FleetId != fleetId || h.IsDead || ship.IsSinking) return;
+                if (ship.Role != ShipRole.Flagship) return;
+
+                // Authority Override — detach from formation AI
+                ai.IsInFormation = false;
+                ai.HasFormationTarget = false;
+
+                // Apply movement (Step 1: DQN commands)
+                // MoveInput.X = steering (-1 to 1), MoveInput.Y = throttle (-1 to 1)
+                ship.CurrentMomentum = cmd.MoveInput.Y * ship.MaxSpeed;
+                t.Rotation *= Quaternion.CreateFromAxisAngle(Vector3.UnitY, cmd.MoveInput.X * ship.TurnRadius * 0.001f);
+
+                // Step 7: Direct targeting override
+                if (foundTarget != Entity.Null)
+                {
+                    ship.TargetShipEntity = foundTarget;
+                }
+            });
+        }
+
+        /// <summary>
+        /// Apply per-ship commands from FleetCommands dictionary (Step 7: Multi-Ship Control).
+        /// Each entity ID in the dictionary gets individual steering.
+        /// </summary>
+        private void ApplyFleetCommands(int fleetId, AICommand cmd)
+        {
+            _world.Query(in _shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
+            {
+                if (ship.FleetId != fleetId || h.IsDead || ship.IsSinking) return;
+
+                if (cmd.FleetCommands!.TryGetValue(e.Id, out var moveInput))
+                {
+                    // Authority Override — detach from formation
+                    ai.IsInFormation = false;
+                    ai.HasFormationTarget = false;
+
+                    // Apply individual ship steering
+                    ship.CurrentMomentum = moveInput.Y * ship.MaxSpeed;
+                    t.Rotation *= Quaternion.CreateFromAxisAngle(Vector3.UnitY, moveInput.X * ship.TurnRadius * 0.001f);
+                }
+                // Ships NOT in the FleetCommands dictionary retain formation AI control
+            });
+        }
+
+        /// <summary>
+        /// Apply macro-action: maps brain's strategic command to FleetOrder on all fleet ships.
+        /// The existing FleetCommandSystem reads CurrentOrder and handles formation execution.
+        /// </summary>
+        private void ApplyMacroAction(int fleetId, AICommand cmd)
+        {
+            // Map macro index to FleetOrder
+            FleetOrder order = cmd.FleetMacroAction switch
+            {
+                0 => FleetOrder.Advance,
+                1 => FleetOrder.HoldPosition,
+                2 => FleetOrder.Retreat,
+                3 => FleetOrder.Flank,
+                4 => FleetOrder.EscortCarrier,
+                5 => FleetOrder.Advance,        // AggressivePush = Advance + raw movement
+                6 => FleetOrder.HoldPosition,   // DefensiveCircle = Hold + tighter spacing
+                _ => FleetOrder.Advance,
+            };
+
+            // Apply to ALL ships in fleet (admiral-level order)
+            _world.Query(in _shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
+            {
+                if (ship.FleetId != fleetId || h.IsDead || ship.IsSinking) return;
+                ship.CurrentOrder = order;
+
+                // AggressivePush: also boost momentum for closing distance
+                if (cmd.FleetMacroAction == 5)
+                {
+                    ship.CurrentMomentum = ship.MaxSpeed * 0.9f;
+                }
+            });
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //   📡 STATE BUILDING & SENDING — Rich observations at 10Hz
+        // ═══════════════════════════════════════════════════════════
+
+        private void SendStateToConnectedBrains(float dt)
+        {
+            var connectedClients = NetworkManager.GetConnectedClientIds();
+
+            foreach (int clientId in connectedClients)
+            {
+                int fleetId = ClientIdToFleetId(clientId);
+                if (fleetId < 0) continue;
+
+                var state = BuildFleetState(fleetId);
+                NetworkManager.SendStateToClient(clientId, state);
+            }
+        }
+
+        /// <summary>
+        /// Build comprehensive EngineState for a specific fleet.
+        /// Includes: self-state, allies, enemies, bearing, rewards, fleet stats.
+        /// </summary>
+        private EngineState BuildFleetState(int fleetId)
+        {
+            int enemyFleetId = FleetHelper.GetEnemyShipFleetId(fleetId);
+            var state = new EngineState
+            {
+                MyPlayerId = fleetId,
+                FleetId = fleetId,
+            };
+
+            // ─── Gather all ships ───
+            AgentState? flagshipState = null;
+            var allies = new List<AgentState>();
+            var enemies = new List<AgentState>();
+            float fleetTotalHP = 0;
+            int fleetAlive = 0;
+            float enemyTotalHP = 0;
+            int enemyAlive = 0;
+            float nearestEnemyDist = float.MaxValue;
+            Vector3 flagshipPos = Vector3.Zero;
+            Vector3 flagshipFwd = Vector3.UnitZ;
+            Vector3 nearestEnemyPos = Vector3.Zero;
+            string flagshipType = "";
+            float weaponCooldown = 0;
+            bool hasAmmo = true;
+            bool hasCarrierInFleet = false;
+
+            _world.Query(in _shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
+            {
+                if (h.IsDead || ship.IsSinking) return;
+
+                var agentState = new AgentState
+                {
+                    Id = e.Id,
+                    Position = t.Position,
+                    Rotation = $"{t.Rotation.X},{t.Rotation.Y},{t.Rotation.Z},{t.Rotation.W}",
+                    Health = h.Current,
+                    IsAlive = !h.IsDead,
+                };
 
                 if (ship.FleetId == fleetId)
                 {
-                    myShips++;
-                    myTotalHP += h.Current;
-                    myMaxHP += h.Max;
-                    myCenter += t.Position;
-                    if (ship.Type == ShipType.Battleship || ship.Type == ShipType.Carrier)
-                        myCapitals++;
-                }
-                else if (ship.FleetId == enemyFleetId)
-                {
-                    enemyShips++;
-                    enemyTotalHP += h.Current;
-                    enemyMaxHP += h.Max;
-                    enemyCenter += t.Position;
-                    if (ship.Type == ShipType.Battleship || ship.Type == ShipType.Carrier)
-                        enemyCapitals++;
-                }
-            });
+                    // Allied ship
+                    fleetTotalHP += h.Current;
+                    fleetAlive++;
 
-            if (myShips == 0 || enemyShips == 0) return;
-            myCenter /= myShips;
-            enemyCenter /= enemyShips;
-            distToEnemy = Vector3.Distance(myCenter, enemyCenter);
-
-            float myStrength = myTotalHP / Math.Max(myMaxHP, 1);
-            float enemyStrength = enemyTotalHP / Math.Max(enemyMaxHP, 1);
-            float strengthRatio = myStrength / Math.Max(enemyStrength, 0.01f);
-            bool isDeadlocked = distToEnemy < 4000f && Math.Abs(strengthRatio - 1.0f) < 0.2f;
-
-            // ═══════════════════════════════════════════════════
-            //   📊 LEARN FROM PREVIOUS DECISION — reward/punish
-            // ═══════════════════════════════════════════════════
-            float myHPDelta = myStrength - mem.LastStrength;        // Positive = we gained HP%
-            float enemyHPDelta = enemyStrength - mem.LastEnemyStrength; // Negative = enemy lost HP%
-
-            if (mem.LastOrder == FleetOrder.Advance)
-            {
-                if (enemyHPDelta < -0.02f) // Enemy lost >2% HP — advance worked!
-                {
-                    mem.WinsFromAdvance++;
-                    mem.AggressionBias = Math.Clamp(mem.AggressionBias + AdmiralMemory.LEARNING_RATE, -1f, 1f);
-                }
-                else if (myHPDelta < -0.05f) // We lost >5% HP while advancing — bad!
-                {
-                    mem.LossesFromAdvance++;
-                    mem.AggressionBias = Math.Clamp(mem.AggressionBias - AdmiralMemory.LEARNING_RATE, -1f, 1f);
-                }
-            }
-            else if (mem.LastOrder == FleetOrder.Retreat)
-            {
-                if (myHPDelta > -0.01f) // We stopped bleeding — retreat worked!
-                {
-                    mem.WinsFromRetreat++;
-                    mem.AggressionBias = Math.Clamp(mem.AggressionBias - AdmiralMemory.LEARNING_RATE * 0.5f, -1f, 1f);
-                }
-                else if (enemyHPDelta > 0.02f) // Enemy recovered while we retreated — bad!
-                {
-                    mem.LossesFromRetreat++;
-                    mem.AggressionBias = Math.Clamp(mem.AggressionBias + AdmiralMemory.LEARNING_RATE, -1f, 1f);
-                }
-            }
-
-            // Store snapshot for next evaluation
-            mem.LastStrength = myStrength;
-            mem.LastEnemyStrength = enemyStrength;
-
-            // ═══════════════════════════════════════════════════
-            //   🎯 DECIDE FLEET ORDER — doctrine + learned bias
-            // ═══════════════════════════════════════════════════
-            // Doctrine modifies BASE thresholds, bias fine-tunes from experience
-            float doctrineShift = mem.Doctrine switch
-            {
-                AdmiralDoctrine.Aggressive => 0.4f,  // Aggressive: advance easily
-                AdmiralDoctrine.Cautious => -0.3f,   // Cautious: need big advantage
-                AdmiralDoctrine.Flanker => 0.1f,     // Flanker: slight aggression
-                _ => 0f
-            };
-            float totalBias = mem.AggressionBias + doctrineShift;
-
-            float advanceThreshold = 1.3f - (totalBias * 0.3f);  // Aggressive→0.78, Cautious→1.69
-            float retreatThreshold = 0.4f + (totalBias * 0.1f);  // Aggressive→0.47, Cautious→0.35
-
-            FleetOrder order;
-            string reason;
-
-            if (myStrength < 0.25f)
-            {
-                order = FleetOrder.Retreat;
-                reason = $"CRITICAL ({myStrength*100:F0}% HP)";
-            }
-            else if (strengthRatio > advanceThreshold && myCapitals > 0)
-            {
-                order = FleetOrder.Advance;
-                reason = $"ADVANTAGE {strengthRatio:F1}x (thresh:{advanceThreshold:F1})";
-            }
-            else if (myStrength < retreatThreshold && strengthRatio < 0.7f)
-            {
-                order = FleetOrder.Retreat;
-                reason = $"OUTMATCHED ({myStrength*100:F0}% vs {enemyStrength*100:F0}%)";
-            }
-            else if (isDeadlocked)
-            {
-                // Doctrine determines deadlock response!
-                order = mem.Doctrine switch
-                {
-                    AdmiralDoctrine.Aggressive => FleetOrder.Advance,  // Charge through!
-                    AdmiralDoctrine.Flanker => FleetOrder.Flank,       // Classic flanking
-                    AdmiralDoctrine.Cautious => FleetOrder.HoldPosition, // Hold the line
-                    _ => FleetOrder.Flank
-                };
-                reason = $"DEADLOCK {distToEnemy:F0}u — {mem.Doctrine} response";
-            }
-            else
-            {
-                order = FleetOrder.HoldPosition;
-                reason = $"STEADY {myStrength*100:F0}% [{mem.Doctrine}]";
-            }
-
-            mem.LastOrder = order;
-
-            // --- APPLY ORDERS TO ALL SHIPS ---
-            FleetOrder currentOrder = order;
-            _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
-            {
-                if (ship.FleetId != fleetId || h.IsDead) return;
-                if (ship.CurrentOrder == FleetOrder.EscortCarrier) return;
-                if (ship.CurrentOrder == FleetOrder.Retreat && h.Current / h.Max < 0.25f) return;
-
-                ship.CurrentOrder = currentOrder;
-
-                if (currentOrder == FleetOrder.Flank)
-                {
-                    if (ship.Type == ShipType.TorpedoBoat || ship.Type == ShipType.Destroyer)
+                    if (ship.Role == ShipRole.Flagship)
                     {
-                        Vector3 toEnemy = Vector3.Normalize(enemyCenter - myCenter);
-                        Vector3 flankDir = Vector3.Cross(Vector3.UnitY, toEnemy);
-                        float side = (e.Id % 2 == 0) ? 1.0f : -1.0f;
-                        Vector3 flankTarget = enemyCenter + flankDir * side * 3000f;
-                        ai.FormationTarget = flankTarget;
-                        ai.HasFormationTarget = true;
-                        ai.IsInFormation = false;
+                        flagshipState = agentState;
+                        flagshipPos = t.Position;
+                        flagshipFwd = Vector3.Transform(Vector3.UnitZ, t.Rotation);
+                        flagshipType = ship.Type.ToString();
                     }
                     else
                     {
-                        ship.CurrentOrder = FleetOrder.HoldPosition;
+                        allies.Add(agentState);
+                    }
+                }
+                else if (FleetHelper.IsEnemy(ship.FleetId, fleetId))
+                {
+                    // Enemy ship
+                    enemies.Add(agentState);
+                    enemyTotalHP += h.Current;
+                    enemyAlive++;
+                }
+            });
+
+            // Get weapon cooldown + ammo from flagship, check for carriers
+            _world.Query(in _shipQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref AIBehavior ai, ref Health h) =>
+            {
+                if (ship.FleetId != fleetId || h.IsDead || ship.IsSinking) return;
+
+                // Check for carrier presence
+                if (ship.Type == ShipType.Carrier) hasCarrierInFleet = true;
+
+                if (ship.Role == ShipRole.Flagship)
+                {
+                    if (_world.Has<Weapon>(e))
+                    {
+                        var wpn = _world.Get<Weapon>(e);
+                        weaponCooldown = wpn.Cooldown;
+                        hasAmmo = wpn.AmmoCount != 0; // -1 = unlimited
                     }
                 }
             });
+            _hasCarrier = hasCarrierInFleet;
 
-            // --- LOG ADMIRAL DECISION (with personality + learning stats) ---
-            _admiralDecisionCount++;
-            if (_admiralDecisionCount % 5 == 0)
+            // ─── Compute nearest enemy bearing ───
+            foreach (var enemy in enemies)
             {
-                string learnStats = $"bias:{mem.AggressionBias:+0.00;-0.00} W:{mem.WinsFromAdvance+mem.WinsFromRetreat} L:{mem.LossesFromAdvance+mem.LossesFromRetreat}";
-                BattleLog.Add($"🧠 Admiral {mem.AdmiralName} ({mem.Doctrine}): {order} — {reason} [{learnStats}]", BattleLogType.Info);
-            }
-        }
-
-        private EngineState BuildState(Entity avatar, int myFleetId, ref Transform t, ref RigidBody rb, ref Health h)
-        {
-            // Get Velocity from Physics System
-            Vector3 velocity = Vector3.Zero;
-            if (rb.IsCreated)
-            {
-                velocity = _physics.GetLinearVelocity(rb.Handle);
-            }
-
-            var state = new EngineState
-            {
-                FrameCount = 0, 
-                DeltaTime = 0.1f,
-                MyPlayerId = myFleetId,
-                Player = new AgentState
+                float dist = Vector3.Distance(flagshipPos, enemy.Position);
+                if (dist < nearestEnemyDist)
                 {
-                    Id = avatar.Id,
-                    Position = t.Position,
-                    Velocity = velocity,
-                    Rotation = t.Rotation.ToString(),
-                    Health = h.Current,
-                    IsAlive = h.Current > 0
+                    nearestEnemyDist = dist;
+                    nearestEnemyPos = enemy.Position;
                 }
-            };
+            }
 
-            // Add Enemies
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, RigidBody, Health>();
-            _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform et, ref RigidBody erb, ref Health eh) => 
+            float bearing = 0;
+            if (nearestEnemyDist < float.MaxValue)
             {
-                if (e.Id == avatar.Id) return; 
-
-                Vector3 eVel = Vector3.Zero;
-                if (erb.IsCreated) eVel = _physics.GetLinearVelocity(erb.Handle);
-
-                var enemyState = new AgentState
+                Vector3 toEnemy = nearestEnemyPos - flagshipPos;
+                toEnemy.Y = 0;
+                if (toEnemy.LengthSquared() > 0.01f)
                 {
-                    Id = e.Id,
-                    Position = et.Position,
-                    Velocity = eVel,
-                    Rotation = et.Rotation.ToString(),
-                    Health = eh.Current,
-                    IsAlive = eh.Current > 0
-                };
+                    toEnemy = Vector3.Normalize(toEnemy);
+                    Vector3 fwd2d = new Vector3(flagshipFwd.X, 0, flagshipFwd.Z);
+                    if (fwd2d.LengthSquared() > 0.01f) fwd2d = Vector3.Normalize(fwd2d);
+                    else fwd2d = Vector3.UnitZ;
 
-                state.Enemies.Add(enemyState);
-            });
+                    // Bearing: angle between forward and toEnemy
+                    float dot = Vector3.Dot(fwd2d, toEnemy);
+                    float cross = fwd2d.X * toEnemy.Z - fwd2d.Z * toEnemy.X;
+                    bearing = MathF.Atan2(cross, dot);
+                }
+            }
+
+            // ─── Compute Reward (Step 2) ───
+            var reward = ComputeReward(fleetId, fleetTotalHP, fleetAlive, enemyTotalHP, enemyAlive, nearestEnemyDist);
+
+            // ─── Populate State ───
+            state.Player = flagshipState;
+            state.Allies = allies;
+            state.Enemies = enemies;
+            state.BearingToNearest = bearing;
+            state.DistanceToNearest = nearestEnemyDist < float.MaxValue ? nearestEnemyDist : 0;
+            state.WeaponCooldown = weaponCooldown;
+            state.AlliesAlive = fleetAlive;
+            state.EnemiesAlive = enemyAlive;
+            state.ShipType = flagshipType;
+            state.LastReward = reward;
+            state.CumulativeReward = _cumulativeReward.GetValueOrDefault(fleetId);
+
+            // Weapon status for action masking
+            state.HasAmmo = hasAmmo;
+            state.WeaponReady = weaponCooldown <= 0;
+
+            // Curriculum stage
+            state.CurriculumStage = _curriculumStage.GetValueOrDefault(fleetId);
+
+            // 🎭 ACTION MASK — compute which actions are legal
+            state.ActionMask = BuildActionMask(fleetId, weaponCooldown, hasAmmo, nearestEnemyDist);
+
+            // Damage deltas for Python-side reward shaping
+            float prevHP = _prevFleetHP.GetValueOrDefault(fleetId);
+            float prevEnemyHP = _prevEnemyHP.GetValueOrDefault(fleetId);
+            state.DamageTakenThisFrame = prevHP > 0 ? MathF.Max(0, prevHP - fleetTotalHP) : 0;
+            state.DamageDealtThisFrame = prevEnemyHP > 0 ? MathF.Max(0, prevEnemyHP - enemyTotalHP) : 0;
+            state.ShipsSunkThisFrame = MathF.Max(0, _prevEnemyAlive.GetValueOrDefault(fleetId) - enemyAlive) > 0
+                ? _prevEnemyAlive.GetValueOrDefault(fleetId) - enemyAlive : 0;
+
+            // Track terminal conditions for curriculum
+            if (enemyAlive <= 0 && _prevEnemyAlive.GetValueOrDefault(fleetId) > 0)
+                RecordBattleResult(fleetId, true);
+            if (fleetAlive <= 0 && _prevFleetAlive.GetValueOrDefault(fleetId) > 0)
+                RecordBattleResult(fleetId, false);
+
+            // Update tracking for next frame
+            _prevFleetHP[fleetId] = fleetTotalHP;
+            _prevFleetAlive[fleetId] = fleetAlive;
+            _prevEnemyHP[fleetId] = enemyTotalHP;
+            _prevEnemyAlive[fleetId] = enemyAlive;
 
             return state;
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //   🎯 REWARD COMPUTATION (Step 2: Reward Shaping)
+        // ═══════════════════════════════════════════════════════════
+
+        /// <summary>
+        /// Compute scalar reward for this fleet based on frame-over-frame deltas.
+        /// Shaped for naval combat: damage, positioning, fleet survival.
+        /// </summary>
+        private float ComputeReward(int fleetId, float fleetHP, int fleetAlive, float enemyHP, int enemyAlive, float nearestDist)
+        {
+            float reward = 0f;
+
+            float prevFleetHP = _prevFleetHP.GetValueOrDefault(fleetId);
+            int prevFleetAlive = _prevFleetAlive.GetValueOrDefault(fleetId);
+            float prevEnemyHP = _prevEnemyHP.GetValueOrDefault(fleetId);
+            int prevEnemyAlive = _prevEnemyAlive.GetValueOrDefault(fleetId);
+
+            // Skip first frame (no deltas yet)
+            if (prevFleetHP <= 0 && prevEnemyHP <= 0) return 0;
+
+            // ─── Damage dealt → positive reward ───
+            float damageDealt = MathF.Max(0, prevEnemyHP - enemyHP);
+            reward += damageDealt * 0.01f;
+
+            // ─── Ship sunk → large bonus ───
+            int shipsSunk = MathF.Max(0, prevEnemyAlive - enemyAlive) > 0 
+                ? prevEnemyAlive - enemyAlive : 0;
+            reward += shipsSunk * 50.0f;
+
+            // ─── Damage taken → penalty ───
+            float damageTaken = MathF.Max(0, prevFleetHP - fleetHP);
+            reward -= damageTaken * 0.01f;
+
+            // ─── Own ship lost → heavy penalty ───
+            int shipsLost = MathF.Max(0, prevFleetAlive - fleetAlive) > 0
+                ? prevFleetAlive - fleetAlive : 0;
+            reward -= shipsLost * 100.0f;
+
+            // ─── Broadside bonus: reward staying in optimal engagement range (800-2000u) ───
+            if (nearestDist > 800f && nearestDist < 2000f && nearestDist < float.MaxValue)
+            {
+                reward += 0.5f; // Tick reward for good positioning
+            }
+
+            // ─── Fleet alive bonus: small reward for keeping allies alive ───
+            reward += fleetAlive * 0.1f;
+
+            // ─── Terminal conditions ───
+            if (enemyAlive <= 0 && prevEnemyAlive > 0)
+            {
+                reward += 200.0f; // Battle won!
+                Console.WriteLine($"[MaritimeBrain] 🏆 Fleet {FleetHelper.GetFleetLabel(fleetId)} VICTORY! Cumulative reward: {_cumulativeReward.GetValueOrDefault(fleetId) + reward:F1}");
+            }
+            if (fleetAlive <= 0 && prevFleetAlive > 0)
+            {
+                reward -= 150.0f; // Battle lost
+                Console.WriteLine($"[MaritimeBrain] 💀 Fleet {FleetHelper.GetFleetLabel(fleetId)} DEFEATED! Cumulative reward: {_cumulativeReward.GetValueOrDefault(fleetId) + reward:F1}");
+            }
+
+            _cumulativeReward[fleetId] = _cumulativeReward.GetValueOrDefault(fleetId) + reward;
+            return reward;
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //   🔧 UTILITIES
+        // ═══════════════════════════════════════════════════════════
+
+        /// <summary>Map TCP client ID to fleet ID. Client 0 = RED (Fleet 1), Client 1 = BLUE (Fleet 3).</summary>
+        private static int ClientIdToFleetId(int clientId) => clientId switch
+        {
+            0 => 1,  // RED
+            1 => 3,  // BLUE
+            _ => -1  // Unknown client — ignore
+        };
+
+        // ═══════════════════════════════════════════════════════════
+        //   🎭 ACTION MASKING — Compute legal actions
+        // ═══════════════════════════════════════════════════════════
+
+        /// <summary>
+        /// Build action mask for raw action space (18 actions = 9 movement × 2 fire).
+        /// true = action allowed, false = masked (set Q-value to -∞).
+        /// Also appends 7 macro-action mask entries (total: 25 bools).
+        /// </summary>
+        private List<bool> BuildActionMask(int fleetId, float weaponCooldown, bool hasAmmo, float nearestEnemyDist)
+        {
+            var mask = new List<bool>(NUM_RAW_ACTIONS + NUM_MACRO_ACTIONS);
+
+            bool canFire = weaponCooldown <= 0 && hasAmmo;
+
+            // Raw actions: indices 0-8 = movement+hold, 9-17 = movement+fire
+            for (int i = 0; i < NUM_RAW_ACTIONS; i++)
+            {
+                bool isFireAction = i >= 9; // Actions 9-17 include fire
+                if (isFireAction && !canFire)
+                    mask.Add(false); // Mask fire when on cooldown or no ammo
+                else
+                    mask.Add(true);
+            }
+
+            // Macro-actions: indices 18-24
+            for (int i = 0; i < NUM_MACRO_ACTIONS; i++)
+            {
+                if (i == 4 && !_hasCarrier) // EscortCarrier requires a carrier
+                    mask.Add(false);
+                else
+                    mask.Add(true);
+            }
+
+            return mask;
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //   🎓 CURRICULUM TRACKING — Auto-advance difficulty
+        // ═══════════════════════════════════════════════════════════
+
+        /// <summary>
+        /// Record a battle win/loss and check if the fleet should advance to the next curriculum stage.
+        /// </summary>
+        private void RecordBattleResult(int fleetId, bool won)
+        {
+            if (!_winHistory.ContainsKey(fleetId)) return;
+
+            var history = _winHistory[fleetId];
+            history.Enqueue(won);
+            while (history.Count > CURRICULUM_WINDOW)
+                history.Dequeue();
+
+            // Compute win rate
+            int wins = 0;
+            foreach (var w in history) if (w) wins++;
+            float winRate = history.Count > 0 ? (float)wins / history.Count : 0;
+
+            int stage = _curriculumStage.GetValueOrDefault(fleetId);
+            string label = FleetHelper.GetFleetLabel(fleetId);
+
+            Console.WriteLine($"[Curriculum] Fleet {label} | Stage {stage} ({STAGE_NAMES[stage]}) | " +
+                              $"Win rate: {winRate:P0} ({wins}/{history.Count}) | " +
+                              $"Result: {(won ? "🏆 WIN" : "💀 LOSS")}");
+
+            // Check for stage advancement
+            if (history.Count >= CURRICULUM_WINDOW && winRate >= ADVANCE_THRESHOLD[stage] && stage < STAGE_NAMES.Length - 1)
+            {
+                _curriculumStage[fleetId] = stage + 1;
+                _winHistory[fleetId].Clear(); // Reset history for new stage
+                Console.WriteLine($"[Curriculum] 🌟 Fleet {label} ADVANCED to Stage {stage + 1}: {STAGE_NAMES[stage + 1]}!");
+            }
         }
     }
 }

@@ -30,6 +30,81 @@ namespace Shared
         // REWARD SIGNALS FOR RL 🧠
         public float LastReward { get; set; }
         public float CumulativeReward { get; set; }
+
+        // ═══ NAVAL BRAIN OBSERVATIONS (Step 2, 4) 🧠🚢 ═══
+        /// <summary>Allied ships visible to this brain</summary>
+        public List<AgentState> Allies { get; set; } = new();
+        /// <summary>Relative bearing to nearest enemy (radians, -PI to PI)</summary>
+        public float BearingToNearest { get; set; }
+        /// <summary>Distance to nearest enemy (units)</summary>
+        public float DistanceToNearest { get; set; }
+        /// <summary>Current weapon cooldown remaining (seconds)</summary>
+        public float WeaponCooldown { get; set; }
+        /// <summary>Damage dealt this frame (for reward shaping)</summary>
+        public float DamageDealtThisFrame { get; set; }
+        /// <summary>Damage taken this frame (for reward shaping)</summary>
+        public float DamageTakenThisFrame { get; set; }
+        /// <summary>Number of enemy ships sunk this frame</summary>
+        public int ShipsSunkThisFrame { get; set; }
+        /// <summary>Number of allied ships still alive</summary>
+        public int AlliesAlive { get; set; }
+        /// <summary>Number of enemy ships still alive</summary>
+        public int EnemiesAlive { get; set; }
+        /// <summary>Ship class of the controlled entity</summary>
+        public string ShipType { get; set; } = "";
+        /// <summary>Fleet membership ID</summary>
+        public int FleetId { get; set; }
+
+        // ═══ NEXT-LEVEL: ACTION MASKING + CURRICULUM 🎓 ═══
+        /// <summary>Bool array: true = action allowed. Length matches action space. Brain sets masked Q-values to -∞</summary>
+        public List<bool>? ActionMask { get; set; }
+        /// <summary>Current curriculum difficulty stage (0-4)</summary>
+        public int CurriculumStage { get; set; }
+        /// <summary>Whether flagship has ammo remaining</summary>
+        public bool HasAmmo { get; set; } = true;
+        /// <summary>Whether flagship weapon is ready to fire (cooldown ≤ 0)</summary>
+        public bool WeaponReady { get; set; }
+
+        // ═══ NAVAL NETWORKING STATE ═══
+        // Formation data for client sync — ships, positions, targets
+        public List<NavalShipState>? FleetShips { get; set; }
+        // Weather sync for clients
+        public NavalWeatherState? Weather { get; set; }
+        // Spectator view — enables free camera without controlling a fleet
+        public bool SpectatorMode { get; set; }
+        // Battle result for end-screen
+        public string? BattleResult { get; set; }
+    }
+
+    /// <summary>Networked ship state for maritime multiplayer sync</summary>
+    [Serializable]
+    public class NavalShipState
+    {
+        public int EntityId { get; set; }
+        public int FleetId { get; set; }
+        public string ShipType { get; set; } = "";
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Z { get; set; }
+        public float HP { get; set; }
+        public float MaxHP { get; set; }
+        public bool IsSinking { get; set; }
+        public bool IsFlagship { get; set; }
+        // Formation target for rubber-banding on client
+        public float FormTargetX { get; set; }
+        public float FormTargetZ { get; set; }
+        // Current target entity ID (-1 = none)
+        public int TargetEntityId { get; set; } = -1;
+    }
+
+    /// <summary>Networked weather state for client sync</summary>
+    [Serializable]
+    public class NavalWeatherState
+    {
+        public int SeaState { get; set; }
+        public float Visibility { get; set; }
+        public float WindSpeed { get; set; }
+        public string Phase { get; set; } = "";
     }
 
     [Serializable]
@@ -133,5 +208,17 @@ namespace Shared
 
         // NEW: The "Mood" of the AI (R, G, B)
         public Vector3? DebugColor { get; set; }
+
+        // ═══ NAVAL BRAIN COMMANDS (Step 7: Multi-Ship Control) 🧠🚢 ═══
+        /// <summary>Direct targeting override — entity ID to prioritize (-1 = auto)</summary>
+        public int TargetEntityId { get; set; } = -1;
+        /// <summary>Per-ship move commands keyed by entity ID (Step 7: multi-ship control).
+        /// When populated, each ship gets individual steering instead of admiral-level control.</summary>
+        public Dictionary<int, Vector2>? FleetCommands { get; set; }
+
+        // ═══ NEXT-LEVEL: FLEET MACRO-ACTIONS 🎖️ ═══
+        /// <summary>Admiral-level strategic command. Maps to FleetOrder enum.
+        /// -1 = use raw movement, 0=Advance, 1=Hold, 2=Retreat, 3=Flank, 4=EscortCarrier, 5=AggressivePush, 6=DefensiveCircle</summary>
+        public int FleetMacroAction { get; set; } = -1;
     }
 }

@@ -13,13 +13,18 @@ namespace MaritimeGame.Systems;
 public class ShipDetailSystem : ISystem
 {
     private World _world;
+    private readonly QueryDescription _detailQuery;
     private const float TURRET_TURN_SPEED = 0.8f; // Radians per second
 
-    public ShipDetailSystem(World world) => _world = world;
+    public ShipDetailSystem(World world)
+    {
+        _world = world;
+        _detailQuery = new QueryDescription().WithAll<ShipDetail, Transform, MeshRenderer>();
+    }
 
     public void Update(float dt)
     {
-        var query = new QueryDescription().WithAll<ShipDetail, Transform, MeshRenderer>();
+        var query = _detailQuery;
         _world.Query(in query, (Entity e, ref ShipDetail detail, ref Transform t, ref MeshRenderer mr) =>
         {
             if (detail.ParentShip == Entity.Null || !_world.IsAlive(detail.ParentShip)) 

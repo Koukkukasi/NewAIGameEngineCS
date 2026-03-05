@@ -63,7 +63,7 @@ public class PlayerSystem : ISystem
 
             if (!keysPressed) return; // Neural Brain or NavSystem takes over
 
-            float speed = p.Speed;
+            float speed = p.Speed * p.SpeedBonus; // 🎲 Feature #9: Momentum passive!
             var currentVel = _physics.GetLinearVelocity(rb.Handle);
             Vector3 targetVel = Vector3.Zero;
 

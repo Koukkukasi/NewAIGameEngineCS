@@ -74,11 +74,16 @@ namespace Game.Services
             // 6. SPAWN EXIT POINT
             SpawnExitPoint(engine, width, height, tileSize);
 
-            // 6.1 SPAWN SIDE GOALS
-            SpawnSideGoals(engine, width, height, 3, tileSize);
+            // 6.1 SPAWN SIDE GOALS — more goals on deeper floors
+            int sideGoalCount = 2 + curriculum / 2; // 2→7 over 10 floors
+            SpawnSideGoals(engine, width, height, sideGoalCount, tileSize);
 
-            // 6.3 SPAWN TREASURE CHESTS
-            SpawnTreasureChests(engine, width, height, 20, tileSize);
+            // 6.2 BOSS spawns AFTER QUEST COMPLETION (handled by QuestSystem)
+            // SpawnFloorBoss moved to post-quest trigger
+
+            // 6.3 SPAWN TREASURE CHESTS — more loot on deeper floors
+            int chestCount = 10 + curriculum * 3; // 13→40 over 10 floors
+            SpawnTreasureChests(engine, width, height, chestCount, tileSize);
 
             // 7. Setup Diablo-View Camera
             engine.World.Create(
@@ -101,38 +106,85 @@ namespace Game.Services
 
         private static void GenerateComplexMaze(int width, int height, Random rnd)
         {
-            // Reset local map
+            // Reset local map — everything starts as FLOOR (thin walls only!)
              for (int x = 0; x < width; x++)
                 for (int z = 0; z < height; z++)
                     _localMapData[x, z] = (x == 0 || x == width - 1 || z == 0 || z == height - 1) ? 3 : 0;
 
-            // Architectural Pass
-            ArchitecturalPass(width, height, rnd);
+            // === ROOMS WITH THIN PERIMETER WALLS ===
+            List<Rect> rooms = new List<Rect>();
+            int maxRooms = 20;
+            int minRoomSize = 6;
+            int maxRoomSize = 14;
 
-            // Rotational Symmetry
-            for (int x = 0; x < width / 2; x++)
+            for (int attempt = 0; attempt < 200 && rooms.Count < maxRooms; attempt++)
             {
-                for (int z = 0; z < height; z++)
+                int rw = rnd.Next(minRoomSize, maxRoomSize + 1);
+                int rh = rnd.Next(minRoomSize, maxRoomSize + 1);
+                int rx = rnd.Next(2, width - rw - 2);
+                int rz = rnd.Next(2, height - rh - 2);
+
+                Rect newRoom = new Rect { X = rx, Z = rz, W = rw, H = rh };
+
+                // Check for overlap (with 2-tile margin to prevent wall merging into thick blocks)
+                bool overlap = false;
+                foreach (var r in rooms)
                 {
-                    _localMapData[width - 1 - x, height - 1 - z] = _localMapData[x, z];
+                    if (rx < r.X + r.W + 2 && rx + rw + 2 > r.X &&
+                        rz < r.Z + r.H + 2 && rz + rh + 2 > r.Z)
+                    {
+                        overlap = true;
+                        break;
+                    }
+                }
+
+                if (!overlap)
+                {
+                    rooms.Add(newRoom);
+
+                    // Place 1-TILE THICK perimeter walls 🧱
+                    for (int x = newRoom.X; x < newRoom.X + newRoom.W; x++)
+                    {
+                        if (_localMapData[x, newRoom.Z] == 0) _localMapData[x, newRoom.Z] = 1;             // Top wall
+                        if (_localMapData[x, newRoom.Z + newRoom.H - 1] == 0) _localMapData[x, newRoom.Z + newRoom.H - 1] = 1; // Bottom wall
+                    }
+                    for (int z = newRoom.Z; z < newRoom.Z + newRoom.H; z++)
+                    {
+                        if (_localMapData[newRoom.X, z] == 0) _localMapData[newRoom.X, z] = 1;             // Left wall
+                        if (_localMapData[newRoom.X + newRoom.W - 1, z] == 0) _localMapData[newRoom.X + newRoom.W - 1, z] = 1; // Right wall
+                    }
+
+                    // Punch openings in each wall (2-tile wide — FLOOR type for pathfinding!)
+                    int midX = newRoom.X + newRoom.W / 2;
+                    int midZ = newRoom.Z + newRoom.H / 2;
+                    _localMapData[midX, newRoom.Z] = 0; _localMapData[midX + 1, newRoom.Z] = 0;                     // Top opening
+                    _localMapData[midX, newRoom.Z + newRoom.H - 1] = 0; _localMapData[midX + 1, newRoom.Z + newRoom.H - 1] = 0; // Bottom opening
+                    _localMapData[newRoom.X, midZ] = 0; _localMapData[newRoom.X, midZ + 1] = 0;                     // Left opening
+                    _localMapData[newRoom.X + newRoom.W - 1, midZ] = 0; _localMapData[newRoom.X + newRoom.W - 1, midZ + 1] = 0; // Right opening
+
+                    // Register room data for enemy spawning 🏠
+                    MapCreator.RoomBounds.Add((newRoom.X, newRoom.Z, newRoom.W, newRoom.H));
+                    float centerX = (newRoom.X + newRoom.W / 2.0f) * MapCreator.TileSize;
+                    float centerZ = (newRoom.Z + newRoom.H / 2.0f) * MapCreator.TileSize;
+                    MapCreator.RoomCenters.Add(new Vector3(centerX, 2.0f, centerZ));
+
+                    // Mark interior as room tiles (skip perimeter)
+                    for (int ix = newRoom.X + 1; ix < newRoom.X + newRoom.W - 1; ix++)
+                        for (int iz = newRoom.Z + 1; iz < newRoom.Z + newRoom.H - 1; iz++)
+                            MapCreator.MarkRoomTile(ix, iz);
                 }
             }
 
-            // Spawn Zone Purge
-            for (int x = 6; x <= 12; x++) 
-                for (int z = 6; z <= 12; z++)
+            // Ensure spawn zones are clear
+            for (int x = 6; x <= 10; x++)
+                for (int z = 6; z <= 10; z++)
                 {
-                    if (_localMapData[x, z] != 3) _localMapData[x, z] = 0;
-                    if (_localMapData[width - 1 - x, height - 1 - z] != 3) _localMapData[width - 1 - x, height - 1 - z] = 0;
+                    _localMapData[x, z] = 0;
+                    if (width - 1 - x >= 0 && height - 1 - z >= 0)
+                        _localMapData[width - 1 - x, height - 1 - z] = 0;
                 }
 
-            // Central Hub Purge
-            int midX = width / 2;
-            int midZ = height / 2;
-            for (int dx = -5; dx <= 5; dx++)
-                for (int dz = -5; dz <= 5; dz++)
-                    if (midX + dx >= 1 && midX + dx < width - 1 && midZ + dz >= 1 && midZ + dz < height - 1)
-                        _localMapData[midX + dx, midZ + dz] = 0;
+            Console.WriteLine($"[Dungeon] 🏠 {rooms.Count} rooms with thin perimeter walls (no corridors needed — open floor!)");
         }
 
         private struct Rect { public int X, Z, W, H; }
@@ -167,6 +219,17 @@ namespace Game.Services
                 {
                     rooms.Add(newRoom);
                     wallsPlaced += _placePerimeterProtected(newRoom);
+                    
+                    // Store room data for enemy spawning 🏠
+                    MapCreator.RoomBounds.Add((newRoom.X, newRoom.Z, newRoom.W, newRoom.H));
+                    float centerX = (newRoom.X + newRoom.W / 2.0f) * MapCreator.TileSize;
+                    float centerZ = (newRoom.Z + newRoom.H / 2.0f) * MapCreator.TileSize;
+                    MapCreator.RoomCenters.Add(new Vector3(centerX, 2.0f, centerZ));
+                    
+                    // Mark INTERIOR tiles as room tiles (skip perimeter walls)
+                    for (int ix = newRoom.X + 1; ix < newRoom.X + newRoom.W - 1; ix++)
+                        for (int iz = newRoom.Z + 1; iz < newRoom.Z + newRoom.H - 1; iz++)
+                            MapCreator.MarkRoomTile(ix, iz);
                 }
              }
 
@@ -264,6 +327,46 @@ namespace Game.Services
                 new Collider(ColliderType.Box, worldScale)
             );
 
+            // 🏠 ROOM FLOOR TILES — clearly visible so rooms stand out from corridors
+            Vector4 roomFloorColor = new Vector4(0.06f, 0.12f, 0.15f, 1.0f); // Visible dark teal — clearly different!
+            for (int x = 0; x < width; x++)
+            {
+                for (int z = 0; z < height; z++)
+                {
+                    if (MapCreator.IsRoomTile(x, z) && _localMapData[x, z] == 0)
+                    {
+                        engine.World.Create(
+                            new Transform(new Vector3(x * tileSize, 0.01f, z * tileSize)) 
+                                { Scale = new Vector3(tileSize, 0.02f, tileSize) },
+                            new MeshRenderer("cube") { Color = roomFloorColor }
+                        );
+                    }
+                }
+            }
+
+            // 🔥 ROOM BEACONS — glowing spheres at room centers marking enemy spawn points
+            foreach (var center in MapCreator.RoomCenters)
+            {
+                // Beacon pillar (tall thin cylinder)
+                engine.World.Create(
+                    new Transform(center + new Vector3(0, 3f, 0)) { Scale = new Vector3(0.5f, 6f, 0.5f) },
+                    new MeshRenderer("cylinder") { Color = new Vector4(0.8f, 0.2f, 0.0f, 1.0f), ShaderId = "unlit" }
+                );
+                // Beacon orb (glowing sphere on top)
+                engine.World.Create(
+                    new Transform(center + new Vector3(0, 7f, 0)) { Scale = new Vector3(1.5f) },
+                    new MeshRenderer("sphere") { Color = new Vector4(1.0f, 0.4f, 0.0f, 1.0f), ShaderId = "unlit" },
+                    new Floating(center.Y + 7f, 0.5f, 2.0f, 0.5f)
+                );
+                // Label
+                engine.World.Create(
+                    new Transform(center + new Vector3(0, 9f, 0)),
+                    new FloatingText("SPAWN", center + new Vector3(0, 9f, 0), new Vector4(1f, 0.4f, 0f, 1f), 9999f),
+                    new Floating(center.Y + 9f, 0.3f, 2.0f, 0.5f)
+                );
+            }
+            Console.WriteLine($"[Dungeon] 🔥 {MapCreator.RoomCenters.Count} room beacons placed");
+
             // GEOMETRY
              for (int x = 0; x < width; x++)
             {
@@ -325,34 +428,99 @@ namespace Game.Services
             }
         }
 
-        private static void SpawnExitPoint(GameEngine engine, int width, int height, float tileSize)
-        {
-             Vector3 exitPos = global::Engine.Services.MapCreator.FindRandomEmptyWorldSpot(width, height); 
-             // Note: using Engine's helper for random spot finding which reads from the STATIC map data we just pushed!
-             // Wait, FindRandomEmptyWorldSpot uses _mapData. Since we pushed _localMapData to MapCreator, it should use that.
-             // But FindRandomEmptyWorldSpot signature in MapCreator currently takes (map, w, h). 
-             // We'll update Engine.MapCreator to just use its internal static data.
-             
-             // Base Platform
+          private static void SpawnExitPoint(GameEngine engine, int width, int height, float tileSize)
+          {
+               // 🏰 Pick the room center FARTHEST from player spawn (center of map) for best gameplay
+               Vector3 exitPos;
+               Vector3 spawnCenter = new Vector3(9 * tileSize, 2.0f, 9 * tileSize); // Approx player spawn area
+               
+               if (MapCreator.RoomCenters.Count > 0)
+               {
+                    // Find room center farthest from spawn — ensures exit is deep in the dungeon
+                    float bestDist = 0;
+                    exitPos = MapCreator.RoomCenters[0];
+                    foreach (var rc in MapCreator.RoomCenters)
+                    {
+                        float dist = Vector3.Distance(rc, spawnCenter);
+                        // Also verify the tile is actually a floor tile (not a wall)
+                        int gx = (int)(rc.X / tileSize);
+                        int gz = (int)(rc.Z / tileSize);
+                        bool isFloor = gx >= 0 && gx < width && gz >= 0 && gz < height && 
+                                       MapCreator.MapData[gx, gz] == 0;
+                        if (isFloor && dist > bestDist)
+                        {
+                            bestDist = dist;
+                            exitPos = rc;
+                        }
+                    }
+                    Console.WriteLine($"[EXIT] Chose room center at {exitPos} (dist={bestDist:F0} from spawn)");
+               }
+               else
+               {
+                    exitPos = global::Engine.Services.MapCreator.FindRandomEmptyWorldSpot(width, height);
+               }
+              
+              // 🏰 EXIT PORTAL — Large, bright, unmissable!
+              // Base Platform (big glowing disc)
             engine.World.Create(
-                new Transform(exitPos - Vector3.UnitY * 0.4f) { Scale = new Vector3(3.0f, 0.2f, 3.0f) },
-                new MeshRenderer("cylinder") { Color = new Vector4(0.6f, 0.0f, 1.0f, 1.0f) }, 
+                new Transform(exitPos - Vector3.UnitY * 0.4f) { Scale = new Vector3(6.0f, 0.3f, 6.0f) },
+                new MeshRenderer("cylinder") { Color = new Vector4(1.0f, 0.8f, 0.0f, 1.0f), ShaderId = "unlit" }, // Gold! Unlit = always bright
                 new RigidBody(BodyType.Static),
-                new Collider(ColliderType.Box, new Vector3(3.0f, 0.2f, 3.0f))
+                new Collider(ColliderType.Box, new Vector3(6.0f, 0.3f, 6.0f))
             );
-            // Ring
+            // Glowing Pillar (tall beam of light)
             engine.World.Create(
-                new Transform(exitPos + Vector3.UnitY * 1.5f) { Scale = new Vector3(2.5f, 0.1f, 2.5f) },
-                new MeshRenderer("cylinder") { Color = new Vector4(0.8f, 0.2f, 1.0f, 0.5f) },
+                new Transform(exitPos + Vector3.UnitY * 10f) { Scale = new Vector3(2.0f, 25.0f, 2.0f) },
+                new MeshRenderer("cylinder") { Color = new Vector4(0.2f, 1.0f, 1.0f, 0.8f), ShaderId = "unlit" },
                 new Lifetime(9999f)
             );
-            // Logic
+            // Outer Ring (floating)
             engine.World.Create(
-                new Transform(exitPos),
-                new ExitPoint(),
-                new Particle(Vector3.UnitY * 2, new Vector4(0.5f, 0, 1, 1), 2.0f, 0)
+                new Transform(exitPos + Vector3.UnitY * 1.5f) { Scale = new Vector3(5.0f, 0.15f, 5.0f) },
+                new MeshRenderer("cylinder") { Color = new Vector4(0.0f, 1.0f, 0.8f, 0.8f), ShaderId = "unlit" },
+                new Floating(exitPos.Y + 1.5f, 1.0f, 2.0f, 1.0f),
+                new Lifetime(9999f)
             );
-        }
+            // 📜 6.2 SPAWN MAIN QUEST (Mandatory to unlock exit) — VARIED per floor!
+            int depth = engine.CurriculumLevel;
+            var questRng = new Random(depth * 7 + 13); // Deterministic per floor for consistency
+            int questRoll = questRng.Next(3); // 0 = kill, 1 = kill (variant), 2 = diamonds
+            
+            QuestType questType;
+            int questTarget;
+            string questDesc;
+            float questXP;
+
+            if (questRoll <= 1) // 66% chance: Kill quest (but with varied targets)
+            {
+                questType = QuestType.KillEnemies;
+                questTarget = 20 + depth * 8; // Floor 1: 28, Floor 5: 60, Floor 10: 100
+                string[] enemyNames = { "Void Husks", "Shadow Walkers", "Nether Fiends", "Abyssal Horrors", "Phantom Sentinels" };
+                string enemyName = enemyNames[depth % enemyNames.Length];
+                questDesc = $"Exterminate {questTarget} {enemyName}";
+                questXP = 500f + depth * 200f;
+            }
+            else // 33% chance: Diamond collection quest
+            {
+                questType = QuestType.CollectDiamonds;
+                questTarget = 5 + depth * 3; // Floor 1: 8, Floor 5: 20, Floor 10: 35
+                questDesc = $"Collect {questTarget} Void Crystals";
+                questXP = 400f + depth * 150f;
+            }
+            
+            engine.World.Create(
+                new Miniquest(questType, questDesc, questTarget, questXP, isMain: true)
+            );
+
+            // Logic entity — Starts INACTIVE because of the QuestSystem exit-lock!
+            engine.World.Create(
+                new Transform(exitPos) { Scale = new Vector3(3.0f) },
+                new ExitPoint(requiredGoals: 0, isActive: false), // Locked until quest is done!
+                new MeshRenderer("sphere") { Color = new Vector4(0.5f, 0.5f, 0.5f, 1.0f), ShaderId = "unlit" }, // Grey while locked
+                new Floating(exitPos.Y + 3.0f, 1.5f, 3.0f, 1.0f)
+            );
+            Console.WriteLine($"[EXIT] Portal spawned at {exitPos} — LOCKED by Quest: '{questDesc}'");
+         }
 
         private static void SpawnSideGoals(GameEngine engine, int width, int height, int count, float tileSize)
         {
@@ -374,7 +542,8 @@ namespace Game.Services
         {
              Random rnd = new Random();
              ChestRewardType[] rewardTypes = { 
-                ChestRewardType.XP, ChestRewardType.SpeedBoost, ChestRewardType.DamageBoost, ChestRewardType.Invulnerability
+                ChestRewardType.Health, ChestRewardType.XP, 
+                ChestRewardType.SpeedBoost, ChestRewardType.DamageBoost, ChestRewardType.Invulnerability
              };
 
              for (int i = 0; i < count; i++)
@@ -382,10 +551,29 @@ namespace Game.Services
                 Vector3 pos = global::Engine.Services.MapCreator.FindRandomEmptyWorldSpot(width, height);
                 Vector3 scale = new Vector3(2.0f, 1.5f, 2.0f);
                 ChestRewardType reward = rewardTypes[rnd.Next(rewardTypes.Length)];
-                float amount = 50.0f; 
-                // Simplified amount logic for brevity, can expand later
                 
-                 Vector4 rewardColor = new Vector4(1, 1, 1, 1); // White default
+                // Reward amount depends on type — buffs get DURATION (10-30s), resources get VALUE
+                float amount = reward switch
+                {
+                    ChestRewardType.Health => 30.0f + rnd.Next(50),         // 30-80 HP
+                    ChestRewardType.XP => 50.0f + rnd.Next(150),            // 50-200 XP
+                    ChestRewardType.SpeedBoost => 10.0f + rnd.Next(20),     // 10-30s ⚡
+                    ChestRewardType.DamageBoost => 10.0f + rnd.Next(20),    // 10-30s ⚔️
+                    ChestRewardType.Invulnerability => 8.0f + rnd.Next(12), // 8-20s 🛡️
+                    _ => 50.0f
+                };
+
+                // Color-code chests so players can identify them at a glance 🎨
+                Vector4 rewardColor = reward switch
+                {
+                    ChestRewardType.Health => new Vector4(0.2f, 1, 0.3f, 1),         // Green
+                    ChestRewardType.XP => new Vector4(0.3f, 0.5f, 1, 1),             // Blue
+                    ChestRewardType.SpeedBoost => new Vector4(1, 1, 0.2f, 1),        // Yellow ⚡
+                    ChestRewardType.DamageBoost => new Vector4(1, 0.2f, 0.2f, 1),    // Red ⚔️
+                    ChestRewardType.Invulnerability => new Vector4(0.9f, 0.9f, 1, 1), // White/Silver 🛡️
+                    _ => new Vector4(1, 1, 1, 1)
+                };
+                
                  engine.World.Create(
                     new Transform(pos) { Scale = scale },
                     new MeshRenderer("cube") { Color = rewardColor },
@@ -393,6 +581,48 @@ namespace Game.Services
                     new TreasureChest(reward, amount)
                 );
              }
+        }
+
+        public static void SpawnFloorBoss(GameEngine engine, int width, int height, int depth, float tileSize)
+        {
+            if (MapCreator.RoomCenters.Count < 2) return;
+
+            // Pick 2nd-farthest room from spawn for a mid-dungeon boss encounter
+            Vector3 spawnCenter = new Vector3(9 * tileSize, 2.0f, 9 * tileSize);
+            var sorted = new List<Vector3>(MapCreator.RoomCenters);
+            sorted.Sort((a, b) => Vector3.Distance(b, spawnCenter).CompareTo(Vector3.Distance(a, spawnCenter)));
+            Vector3 bossPos = sorted.Count > 1 ? sorted[1] : sorted[0]; // 2nd farthest
+            bossPos.Y = 2.0f;
+
+            float bossHealth = 300.0f + depth * 150.0f;  // More HP: Floor 1: 450, Floor 5: 1050, Floor 10: 1800
+            float bossScale = 6.0f + depth * 0.5f;      // MUCH bigger: 6x+ scale!
+            float bossSpeed = 2.5f + depth * 0.2f;
+            int weaponTier = Math.Min(5, 2 + depth / 2);
+
+            string[] bossNames = { "Void Overlord", "Abyssal Titan", "Shadow Monarch", "Nether Colossus", "Phantom Warlord" };
+            string bossName = bossNames[depth % bossNames.Length];
+
+            engine.World.Create(
+                new Transform(bossPos) { Scale = new Vector3(bossScale) },
+                new MeshRenderer("sphere") { Color = new Vector4(1.0f, 0.05f, 0.05f, 1) }, // Bright crimson!
+                new RigidBody(BodyType.Dynamic, 15.0f),
+                new Collider(ColliderType.Sphere, new Vector3(bossScale)),
+                new Enemy(EnemyType.Tank) { MoveSpeed = bossSpeed, IsBoss = true, Tier = depth + 1 },
+                new Faction(FactionType.Enemy),
+                new Health(bossHealth),
+                new WeaponTier(WeaponType.Heavy, weaponTier) { DamageMultiplier = 3.0f + depth * 0.5f },
+                new AIBehavior(),
+                new AIPath(bossPos),
+                new VFXComponent(new Vector4(1, 0.3f, 0, 1))
+            );
+
+            // Floating boss name label above 👑
+            engine.World.Create(
+                new Transform(bossPos + Vector3.UnitY * (bossScale + 3.0f)),
+                new FloatingText($"👑 {bossName}", bossPos + Vector3.UnitY * (bossScale + 3.0f), new Vector4(1, 0.2f, 0.2f, 1), 999f)
+            );
+
+            Console.WriteLine($"[BOSS] 👑 {bossName} spawned at {bossPos} — HP={bossHealth:F0}, Scale={bossScale:F1}, Floor {depth}");
         }
     }
 }

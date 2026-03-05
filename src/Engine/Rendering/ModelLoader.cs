@@ -57,6 +57,8 @@ public class ModelLoader
         var model = ModelRoot.Load(path);
         var result = new LoadedModel();
         
+        var (materialGroups, globalMin, globalMax) = LoadRawGroups(model);
+        
         // Collect all image data from the model (decoded once, shared by reference)
         var imageCache = new Dictionary<int, (byte[] data, int w, int h)>();
         
@@ -88,18 +90,6 @@ public class ModelLoader
             
             // MetallicRoughness channel holds roughness + metallic factors
             var mrChannel = mat.FindChannel("MetallicRoughness");
-            if (mrChannel.HasValue)
-            {
-                var param = mrChannel.Value;
-                // SharpGLTF stores these as Parameters[0] (metallic) and Parameters[1] (roughness)
-                // But we can access them more reliably from the PBR info
-            }
-            
-            // Direct access via PBR metallic roughness properties
-            if (mat.GetType().GetProperty("MetallicRoughnessFactor") != null)
-            {
-                // Fallback: read from the material's known properties
-            }
             
             // Most reliable: check the channel color which encodes (r=unused, g=roughness, b=metallic)
             if (mrChannel.HasValue)
@@ -126,19 +116,6 @@ public class ModelLoader
             catch { /* Emissive channel may not have color */ }
             
             materialPBR[mi] = (roughness, metallic, emissive);
-        }
-        
-        // Group primitives by material across all nodes
-        // Key: material index (-1 for no material), Value: (vertices, indices, rawVerts)
-        var materialGroups = new Dictionary<int, (List<Vertex> verts, List<uint> indices, List<float> rawVerts)>();
-        
-        Vector3 globalMin = new Vector3(float.MaxValue);
-        Vector3 globalMax = new Vector3(float.MinValue);
-        
-        var scene = model.DefaultScene;
-        foreach (var node in scene.VisualChildren)
-        {
-            ProcessNode(node, model, materialGroups, ref globalMin, ref globalMax);
         }
         
         if (materialGroups.Count == 0)
@@ -222,21 +199,47 @@ public class ModelLoader
     /// <summary>
     /// Legacy method — returns just the first mesh.
     /// </summary>
+    /// <summary>
+    /// Legacy method — returns a fully merged mesh of all child nodes.
+    /// This ensures that instanced rendering works for complex V23 ship models.
+    /// </summary>
     public Mesh LoadModel(string path)
     {
-        var loaded = LoadModelWithTextures(path);
-        // For legacy compat, merge all sub-meshes into one
-        if (loaded.SubMeshes.Count <= 1) return loaded.Mesh;
+        var model = ModelRoot.Load(path);
+        var (materialGroups, _, _) = LoadRawGroups(model);
         
-        // Merge into single mesh
         List<Vertex> allVerts = new();
         List<uint> allIdx = new();
-        foreach (var sub in loaded.SubMeshes)
+        List<float> allRaw = new();
+        
+        foreach (var group in materialGroups.Values)
         {
-            // This isn't ideal but maintains backward compatibility
-            allVerts.AddRange(Enumerable.Repeat(new Vertex(), 0)); // Can't easily merge, return first
+            uint baseIndex = (uint)allVerts.Count;
+            allVerts.AddRange(group.verts);
+            foreach (var idx in group.indices)
+                allIdx.Add(idx + baseIndex);
+            allRaw.AddRange(group.rawVerts);
         }
-        return loaded.Mesh;
+        
+        // Cache for physics
+        ModelCache.AddVertexData(Path.GetFileName(path), allRaw.ToArray());
+        
+        return new Mesh(_gl, allVerts.ToArray(), allIdx.ToArray());
+    }
+
+    private (Dictionary<int, (List<Vertex> verts, List<uint> indices, List<float> rawVerts)> groups, Vector3 min, Vector3 max) 
+        LoadRawGroups(ModelRoot model)
+    {
+        var materialGroups = new Dictionary<int, (List<Vertex> verts, List<uint> indices, List<float> rawVerts)>();
+        Vector3 globalMin = new Vector3(float.MaxValue);
+        Vector3 globalMax = new Vector3(float.MinValue);
+        
+        var scene = model.DefaultScene;
+        foreach (var node in scene.VisualChildren)
+        {
+            ProcessNode(node, model, materialGroups, ref globalMin, ref globalMax);
+        }
+        return (materialGroups, globalMin, globalMax);
     }
 
     private void ProcessNode(SharpGLTF.Schema2.Node node, ModelRoot model,

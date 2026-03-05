@@ -25,6 +25,9 @@ namespace Engine.ECS.Systems
 
         public void Update(float dt)
         {
+            // Ships don't need RPG pathfinding — skip entirely in maritime mode
+            if (GameEngine.Instance?.IsMaritimeMode == true) return;
+            
             // FIXED: Wrapped in Try-Catch to prevent native crashes 🛡️
             try
             {
@@ -162,6 +165,7 @@ namespace Engine.ECS.Systems
             {
                 var e = _recalcQueue.Dequeue();
                 if (!_world.IsAlive(e)) continue;
+                if (!_world.Has<Transform>(e) || !_world.Has<AIPath>(e) || !_world.Has<AIBehavior>(e)) continue;
 
                 ref var t = ref _world.Get<Transform>(e);
                 ref var path = ref _world.Get<AIPath>(e);

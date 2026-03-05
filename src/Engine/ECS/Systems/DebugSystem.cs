@@ -37,14 +37,7 @@ public class DebugSystem : ISystem
         _totalTime += dt;
         if (dt > 0) _currentFps = 1.0f / dt;
         
-        // Performance Monitoring 📊
-        if ((int)_totalTime > (int)(_totalTime - dt))
-        {
-            if ((int)_totalTime % 5 == 0) 
-            {
-                 Console.WriteLine($"[PERF] FPS: {_currentFps:F1} | Time: {_totalTime:F1}s");
-            }
-        }
+        // Removed: PERF Console output (perf)
 
         if (_engine == null) return;
         

@@ -3,7 +3,7 @@
 
 <head>
   <meta charset="utf-8">
-  <title>Ship Model Viewer</title>
+  <title>Fleet & Aircraft Viewer</title>
   <style>
     * {
       margin: 0;
@@ -65,6 +65,29 @@
       box-shadow: 0 0 15px rgba(74, 158, 255, 0.5);
     }
 
+    .btn.aircraft {
+      border-color: #ff9a4a;
+      color: #ffc88e;
+    }
+
+    .btn.aircraft:hover {
+      background: #ff9a4a;
+      color: #fff;
+    }
+
+    .btn.aircraft.active {
+      background: #ff9a4a;
+      color: #fff;
+      box-shadow: 0 0 15px rgba(255, 154, 74, 0.5);
+    }
+
+    .separator {
+      width: 2px;
+      background: #4a9eff44;
+      align-self: stretch;
+      margin: 0 4px;
+    }
+
     #info {
       position: absolute;
       bottom: 16px;
@@ -111,8 +134,12 @@
       <button class="btn" data-ship="carrier">Carrier</button>
       <button class="btn" data-ship="submarine">Submarine</button>
       <button class="btn" data-ship="torpedo_boat">Torpedo Boat</button>
+      <div class="separator"></div>
+      <button class="btn aircraft" data-ship="aircraft_fighter">✈️ Fighter</button>
+      <button class="btn aircraft" data-ship="aircraft_bomber">💣 Dive Bomber</button>
+      <button class="btn aircraft" data-ship="aircraft_torpedo">🔥 Torpedo Bomber</button>
     </div>
-    <div id="title">Battleship (Bismarck)</div>
+    <div id="title">Battleship (Bismarck) <span style="font-size: 14px; opacity: 0.7;">[V23 AAA+]</span></div>
     <div id="loading">Loading model...</div>
     <div id="info">🖱️ Left-drag: Rotate | Scroll: Zoom | Right-drag: Pan</div>
   </div>
@@ -189,7 +216,18 @@
       destroyer: 'Destroyer (Fletcher)',
       carrier: 'Aircraft Carrier (Essex)',
       submarine: 'Submarine (Type VIIC)',
-      torpedo_boat: 'Torpedo Boat (S-100)'
+      torpedo_boat: 'Torpedo Boat (S-100)',
+      aircraft_fighter: '✈️ F4U Corsair — Fighter',
+      aircraft_bomber: '💣 SBD Dauntless — Dive Bomber',
+      aircraft_torpedo: '🔥 TBF Avenger — Torpedo Bomber'
+    };
+
+    // Aircraft GLB file mapping (cache-bust with timestamp)
+    const cacheBust = '?t=' + Date.now();
+    const aircraftFiles = {
+      aircraft_fighter: 'aircraft_fighter_v8.glb' + cacheBust,
+      aircraft_bomber: 'aircraft_bomber_v8.glb' + cacheBust,
+      aircraft_torpedo: 'aircraft_torpedo_bomber_v8.glb' + cacheBust
     };
 
     const steelMat = new THREE.MeshStandardMaterial({
@@ -198,7 +236,7 @@
 
     function loadShip(type) {
       console.log('Loading ship:', type);
-      document.getElementById('title').textContent = shipNames[type] || type;
+      document.getElementById('title').innerHTML = `${shipNames[type] || type} <span style="font-size: 14px; opacity: 0.7;">[V23 AAA+]</span>`;
       document.getElementById('loading').style.display = 'block';
 
       // Update button states
@@ -212,7 +250,13 @@
         currentModel = null;
       }
 
-      const path = modelDir + 'ship_' + type + '.glb';
+      const isAircraft = type.startsWith('aircraft_');
+      const filename = isAircraft ? aircraftFiles[type] : ('ship_' + type + '_v23.glb');
+      const path = modelDir + filename + '?cache=' + Date.now();
+
+      // Switch background: sky for aircraft, ocean for ships
+      scene.background = new THREE.Color(isAircraft ? 0x6aafe8 : 0x1a2a3a);
+      water.visible = !isAircraft;
       console.log('Fetching:', path);
 
       loader.load(
@@ -221,10 +265,13 @@
           console.log('Model loaded!', gltf);
           currentModel = gltf.scene;
 
-          // Apply steel material to all meshes
+          // Enhance original GLB materials (preserves multi-material: hull, superstructure, deck, waterline)
           currentModel.traverse(child => {
-            if (child.isMesh) {
-              child.material = steelMat;
+            if (child.isMesh && child.material) {
+              // Keep original baseColor from GLB but enhance material quality
+              child.material.metalness = Math.max(child.material.metalness || 0, 0.3);
+              child.material.roughness = Math.min(child.material.roughness || 1, 0.6);
+              child.material.needsUpdate = true;
             }
           });
 
@@ -239,10 +286,13 @@
           console.log('Model size:', size.x.toFixed(1), size.y.toFixed(1), size.z.toFixed(1));
 
           controls.target.copy(center);
+          // Aircraft are ~10x smaller than ships, adjust camera accordingly
+          const camDist = isAircraft ? 2.5 : 0.55;
+          const camHeight = isAircraft ? 0.8 : 0.08;
           camera.position.set(
-            center.x + maxDim * 0.55,
-            center.y + maxDim * 0.08,
-            center.z + maxDim * 0.45
+            center.x + maxDim * camDist,
+            center.y + maxDim * camHeight,
+            center.z + maxDim * camDist * 0.8
           );
           camera.lookAt(center);
           controls.update();

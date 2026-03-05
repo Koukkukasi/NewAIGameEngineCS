@@ -25,5 +25,11 @@ public partial struct Camera
         Pitch = 0f;
         ViewMatrix = Matrix4x4.Identity;
         ProjectionMatrix = Matrix4x4.Identity;
+        ShakeIntensity = 0;
+        ShakeTimer = 0;
     }
+    
+    // 📳 SCREEN SHAKE
+    [MemoryPackIgnore] public float ShakeIntensity;
+    [MemoryPackIgnore] public float ShakeTimer;
 }

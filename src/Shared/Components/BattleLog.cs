@@ -50,6 +50,61 @@ namespace Shared.Components
         public static float BattleTime;
         public static int RedKills, BlueKills;
 
+        // 📊 PER-TYPE KILL TRACKING — breakdown by ship class
+        private static readonly Dictionary<string, int> _redTypeKills = new(); // Ships Red sank (by type)
+        private static readonly Dictionary<string, int> _blueTypeKills = new(); // Ships Blue sank (by type)
+        public static int RedAircraftShot, BlueAircraftShot; // AA kills
+
+        /// <summary>Record a ship kill with its type for the score summary</summary>
+        public static void RecordShipKill(bool killerIsRed, string shipTypeName)
+        {
+            var dict = killerIsRed ? _redTypeKills : _blueTypeKills;
+            if (dict.ContainsKey(shipTypeName))
+                dict[shipTypeName]++;
+            else
+                dict[shipTypeName] = 1;
+        }
+
+        /// <summary>Generate formatted battle summary for end-of-battle HUD</summary>
+        public static string GenerateBattleSummary()
+        {
+            int mins = (int)(BattleTime / 60f);
+            int secs = (int)(BattleTime % 60f);
+            var sb = new System.Text.StringBuilder();
+
+            sb.AppendLine("══════════════════════════════════════");
+            sb.AppendLine($"  BATTLE SUMMARY — {WinnerName} FLEET VICTORIOUS");
+            sb.AppendLine("══════════════════════════════════════");
+            sb.AppendLine($"  Duration: {mins}m {secs}s");
+            sb.AppendLine();
+
+            // Red fleet summary
+            sb.AppendLine($"  🔴 RED FLEET: {RedAlive}/{RedTotal} ships surviving ({(int)(RedHPPercent * 100)}% HP)");
+            sb.AppendLine($"     Kills: {RedKills}");
+            foreach (var kv in _redTypeKills)
+                sb.AppendLine($"       • {kv.Value}× {kv.Key}");
+            sb.AppendLine();
+
+            // Blue fleet summary
+            sb.AppendLine($"  🔵 BLUE FLEET: {BlueAlive}/{BlueTotal} ships surviving ({(int)(BlueHPPercent * 100)}% HP)");
+            sb.AppendLine($"     Kills: {BlueKills}");
+            foreach (var kv in _blueTypeKills)
+                sb.AppendLine($"       • {kv.Value}× {kv.Key}");
+            sb.AppendLine();
+            sb.AppendLine("══════════════════════════════════════");
+
+            return sb.ToString();
+        }
+
+        /// <summary>Reset per-type kill tracking for new battle</summary>
+        public static void ResetScoreSummary()
+        {
+            _redTypeKills.Clear();
+            _blueTypeKills.Clear();
+            RedAircraftShot = 0;
+            BlueAircraftShot = 0;
+        }
+
         // Round tracking (tank mode)
         public static int RoundNumber = 1;
         public static int AxisRoundWins = 0;

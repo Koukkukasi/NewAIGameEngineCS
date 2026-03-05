@@ -31,9 +31,38 @@ namespace MaritimeGame
             var fleetSys = new FleetCommandSystem(engine.World);
             // engine.Systems.Add(fleetSys); // MOVED to post-initialize to prevent wipe 🛡️
 
+            BattleOutcomeSystem battleOutcomeSys = null!;
+
             engine.OnLoad += () =>
             {
                 CreateMaritimeEnvironment(engine);
+            };
+
+            // 🔄 R KEY RESET — re-spawn entire naval theater
+            engine.WorldReset += () =>
+            {
+                // Clear all static UI state from previous battle
+                BattleLog.Clear();
+                BattleState.IsBattleOver = false;
+                BattleState.WinnerName = "";
+                BattleState.RedAlive = 0; BattleState.RedTotal = 0;
+                BattleState.BlueAlive = 0; BattleState.BlueTotal = 0;
+                BattleState.RedHPPercent = 1f; BattleState.BlueHPPercent = 1f;
+                BattleState.RedKills = 0; BattleState.BlueKills = 0;
+                BattleState.BattleTime = 0;
+                BattleState.TimeScale = 1.0f;
+                BattleState.SlowMoTimer = 0;
+                BattleState.ShakeIntensity = 0; BattleState.ShakeTimer = 0;
+                BattleState.ResetScoreSummary();
+                BattleState.ClearRecon();
+                BattleState.ClearIntel();
+                CommsLog.Clear();
+
+                // Reset instance state on systems
+                battleOutcomeSys.ResetBattleState();
+
+                CreateMaritimeEnvironment(engine);
+                Console.WriteLine("[RESET] 🔄 Naval theater reset — new battle starting!");
             };
 
             try 
@@ -60,13 +89,15 @@ namespace MaritimeGame
                 engine.Systems.Add(new AircraftSystem(engine.World)); // ✈️ Bomber launch & control
                 engine.Systems.Add(new ShipVFXSystem(engine.World)); // 🔥 Damage smoke/fire + wakes
                 engine.Systems.Add(new AntiAircraftSystem(engine.World)); // 🔫 AA defense vs aircraft
+                engine.Systems.Add(new SubmarineSystem(engine.World)); // 🐋 Submarine dive/surface/torpedo
                 
                 // 🧠 BRAIN INTEGRATION
-                var brainSys = new MaritimeBrainSystem(engine.World, engine.PhysicsSystem);
+                var brainSys = new MaritimeBrainSystem(engine.World);
                 engine.Systems.Add(brainSys);
 
                 // 🏆 BATTLE OUTCOME — sinking, win conditions, kill feed, fleet HUD
-                engine.Systems.Add(new BattleOutcomeSystem(engine.World));
+                battleOutcomeSys = new BattleOutcomeSystem(engine.World);
+                engine.Systems.Add(battleOutcomeSys);
 
                 Console.WriteLine("[MaritimeGame] Naval Combat & Physics Systems Active ⚔️🌊");
             }
@@ -410,13 +441,13 @@ namespace MaritimeGame
              // Per-type mesh — ALL ships now use real 3D GLB models! 🚢
              string meshId = type switch
              {
-                 ShipType.Battleship  => "Assets/Models/ship_battleship_v8.glb",
-                 ShipType.Cruiser     => "Assets/Models/ship_cruiser_v8.glb",
-                 ShipType.Destroyer   => "Assets/Models/ship_destroyer_v8.glb",
-                 ShipType.TorpedoBoat => "Assets/Models/ship_torpedo_boat_v8.glb",
-                 ShipType.Submarine   => "Assets/Models/ship_submarine_v8.glb",
-                 ShipType.Carrier     => "Assets/Models/ship_carrier_v8.glb",
-                 _                    => "Assets/Models/ship_destroyer_v8.glb"
+                 ShipType.Battleship  => "Assets/Models/ship_battleship_v24.glb",
+                 ShipType.Cruiser     => "Assets/Models/ship_cruiser_v24.glb",
+                 ShipType.Destroyer   => "Assets/Models/ship_destroyer_v24.glb",
+                 ShipType.TorpedoBoat => "Assets/Models/ship_torpedo_boat_v24.glb",
+                 ShipType.Submarine   => "Assets/Models/ship_submarine_v24.glb",
+                 ShipType.Carrier     => "Assets/Models/ship_carrier_v24.glb",
+                 _                    => "Assets/Models/ship_destroyer_v24.glb"
              };
 
              var entity = engine.World.Create(

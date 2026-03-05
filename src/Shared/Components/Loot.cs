@@ -4,7 +4,8 @@ public enum LootType
 {
     WeaponUpgrade,
     ExperienceBoost,
-    HealthExpansion
+    HealthExpansion,
+    PassiveOrb     // 🎲 Risk of Rain 2 — stackable passive buff!
 }
 
 public struct Loot

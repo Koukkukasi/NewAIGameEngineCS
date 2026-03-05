@@ -65,34 +65,48 @@ void main()
     }
     vec3 result;
 
-    // --- 3-POINT LIGHTING ---
-    vec3 keyDir = normalize(vec3(0.5, 0.8, 0.3));
-    vec3 keyColor = vec3(1.0, 0.95, 0.9);
-    float keyDiff = max(dot(norm, keyDir), 0.0);
-    vec3 keyLight = keyDiff * keyColor * 1.8;
+    // --- HEURISTICS (Declare early for use in logic) ---
+    bool isOcean = (uColor.r < 0.15 && uColor.g > 0.15 && uColor.g < 0.35 && uColor.b > 0.30 && uColor.b < 0.55);
+    bool isWall = (uColor.r > 0.8 && uColor.b > 0.5 && uColor.g < 0.4);
+    bool isBorder = (uColor.b > 0.8 && uColor.g > 0.8 && uColor.r < 0.4);
+    bool isSideGoal = (uColor.g > 0.9 && uColor.b > 0.3 && uColor.r < 0.1);
+    bool isLockedExit = (uColor.r > 0.35 && uColor.r < 0.45 && uColor.g > 0.35 && uColor.g < 0.45);
+    bool isExit = (uColor.r > 0.9 && uColor.g > 0.8 && uColor.b < 0.2);
+    bool isShipComp = !isOcean && !isWall && !isBorder && !isSideGoal && !isExit && !isLockedExit;
+    float deckFactor = max(dot(norm, vec3(0.0, 1.0, 0.0)), 0.0);
 
-    vec3 fillDir = normalize(vec3(-0.5, 0.2, -0.3));
-    vec3 fillColor = vec3(0.3, 0.35, 0.5);
+    // --- 3-POINT LIGHTING (V27: Maritime Detail Grade) ---
+    // Key light angled laterally to cast shadows on deck structures
+    vec3 keyDir = normalize(vec3(0.7, 0.6, 0.4));
+    vec3 keyColor = vec3(1.15, 1.08, 0.95);  // Warm sunlight
+    // Half-lambert wrap for softer shadow gradient on ships
+    float keyRaw = dot(norm, keyDir);
+    float keyDiff = isShipComp ? (keyRaw * 0.5 + 0.5) : max(keyRaw, 0.0);
+    vec3 keyLight = keyDiff * keyColor * 1.6;
+
+    // Fill light from opposite side (cooler, dimmer)
+    vec3 fillDir = normalize(vec3(-0.5, 0.4, -0.6));
+    vec3 fillColor = vec3(0.5, 0.55, 0.7);  // Cool blue fill
     float fillDiff = max(dot(norm, fillDir), 0.0);
-    vec3 fillLight = fillDiff * fillColor * 0.9;
+    vec3 fillLight = fillDiff * fillColor * 0.5;
 
+    // Stronger rim for silhouette definition
     float rim = 1.0 - max(dot(viewDir, norm), 0.0);
-    rim = pow(rim, 3.0);
-    vec3 rimLight = vec3(0.25, 0.28, 0.35) * rim;
+    rim = pow(rim, 2.5);
+    vec3 rimLight = vec3(0.9, 0.9, 1.0) * rim * 0.7;
 
-    float ambientStrength = 0.80;
-    vec3 ambient = ambientStrength * vec3(0.80, 0.85, 0.95);
+    // Bright enough to see detail, low enough for shadow contrast
+    float ambientStrength = 0.55;
+    vec3 ambient = ambientStrength * vec3(0.7, 0.72, 0.78);
 
     // PBR-driven Blinn-Phong specular
-    // Roughness controls shininess: 0 = sharp mirror (256), 1 = totally diffuse (4)
-    float shininess = mix(256.0, 4.0, uRoughness);
-    // Metallic controls specular intensity: 0 = subtle (0.3), 1 = full (1.0)
-    float specularStrength = mix(0.3, 1.0, uMetallic);
+    float shininess = mix(256.0, 16.0, uRoughness);
+    float specularStrength = mix(0.15, 1.5, uMetallic);
     vec3 halfDir = normalize(keyDir + viewDir);
     float spec = pow(max(dot(norm, halfDir), 0.0), shininess);
-    vec3 specular = specularStrength * spec * keyColor;
+    vec3 specular = specularStrength * spec * keyColor * 1.2;
     
-    // Shadow attenuation -- darken diffuse+specular, keep ambient
+    // Shadow attenuation
     float shadow = 0.0;
     if (uUseShadows != 0) {
         shadow = ShadowCalculation(vFragPos);
@@ -100,95 +114,48 @@ void main()
 
     vec3 lighting = ambient + (1.0 - shadow) * (keyLight + fillLight + specular) + rimLight;
     
-    // MATERIAL COLOR: determine base color from texture, vertex color, or uniform
+    // MATERIAL COLOR
     vec3 baseColor;
     float baseAlpha = uColor.a;
     bool isTextured = (uUseTexture != 0);
     
-    // Detect if vertex color carries real data (not default white)
-    float useVertColor = 1.0 - step(0.95, vVertexColor.r) * step(0.95, vVertexColor.g) * step(0.95, vVertexColor.b);
-    
     if (isTextured) {
-        // Sample texture using UV coordinates
         vec4 texColor = texture(uTexture, vTexCoord);
-        // Always multiply by uColor tint so faction colors apply to textured models
-        baseColor = texColor.rgb * uColor.rgb;
+        // Use vertex color * texture, tint by uColor
+        baseColor = texColor.rgb * vVertexColor.rgb * uColor.rgb;
         baseAlpha = texColor.a;
     } else {
-        // No texture: blend vertex color with uniform tint
-        // When vertex colors are present, multiply them with uColor for tinting
-        // When vertex colors are white/absent, use uColor directly
-        if (useVertColor > 0.5) {
-            // Vertex color present: multiply with uColor for faction tint overlay
-            // Brighten dark vertex colors by blending: lerp toward uColor
-            baseColor = mix(vVertexColor.rgb, uColor.rgb, 0.5);
-        } else {
-            baseColor = uColor.rgb;
-        }
+        // Use vertex color (material base color from GLB) multiplied by uColor
+        baseColor = vVertexColor.rgb * uColor.rgb;
     }
     
-    // Apply ship-specific styling ONLY to non-textured grey/bluish objects
-    bool isShip = !isTextured && (uColor.r > 0.4 && uColor.r < 0.8 && uColor.g > 0.4 && uColor.g < 0.7 && uColor.b > 0.4 && uColor.b < 0.8);
-    
-    if (isShip)
-    {
-        // 1. Height-based shading: subtle darker below waterline, lighter above
-        float heightFactor = clamp(vFragPos.y * 0.05 + 0.5, 0.0, 1.0);
-        baseColor *= mix(0.90, 1.15, heightFactor); 
-        
-        // 2. Normal-based variation: upward-facing surfaces (deck) are lighter
-        float deckFactor = max(dot(norm, vec3(0.0, 1.0, 0.0)), 0.0);
-        baseColor = mix(baseColor * 0.95, baseColor * 1.1, deckFactor);
-        
-        // 3. Procedural Metallic Noise (Simulate steel texture)
-        float noise = fract(sin(dot(vFragPos.xz * 0.5, vec2(12.9898, 78.233))) * 43758.5453);
-        float noise2 = fract(sin(dot(vFragPos.xz * 2.0, vec2(34.123, 12.003))) * 23421.631);
-        baseColor += (noise * 0.03 + noise2 * 0.02) * vec3(1.0);
+    // GLB models have baked textures -- no procedural overlay needed
 
-        // 4. Edge Highlighting (Makes low-poly look "Tech/CAD" instead of "Blocky")
-        vec3 dNormal = fwidth(vNormal);
-        float edge = length(dNormal);
-        if (edge > 0.1) 
-        {
-            baseColor += vec3(0.15, 0.2, 0.25) * smoothstep(0.1, 0.5, edge);
-        }
-    }
+    // Material colors from GLB provide the contrast -- no shader overrides needed
 
     if (uUseLighting != 0) {
-        if (isTextured) {
-            // Realistic lighting for textured models — preserve texture colors
-            // Use a softer, physically reasonable lighting that won't wash things out
-            float diffuse = max(dot(norm, keyDir), 0.0) * 0.6 + 0.4; // Soft wrap lighting
-            float fillContrib = max(dot(norm, fillDir), 0.0) * 0.15;
-            float rimContrib = rim * 0.1;
-            float specContrib = spec * 0.2;
-            result = baseColor * (diffuse + fillContrib + rimContrib) + vec3(specContrib);
-        } else {
-            // Original bright lighting for untextured/procedural objects
-            result = lighting * baseColor;
+        result = baseColor * lighting;
+        
+        // Ship detail: subtle saturation + brightness boost (NOT pink)
+        if (isShipComp) {
+            float luma = dot(result, vec3(0.299, 0.587, 0.114));
+            result = mix(vec3(luma), result, 1.15);
+            result *= 1.1;
         }
     } else {
-        result = baseColor; // True flat color - no lighting artifacts
+        result = baseColor;
     }
 
-    // OCEAN WATER EFFECT - animated shimmer for dark blue surfaces
-    bool isOcean = (uColor.r < 0.15 && uColor.g > 0.15 && uColor.g < 0.35 && uColor.b > 0.30 && uColor.b < 0.55);
+    // OCEAN WATER EFFECT
     if (isOcean)
     {
-        // Wave pattern - two overlapping sine waves
         float wave1 = sin(vFragPos.x * 0.008 + uTime * 0.8) * sin(vFragPos.z * 0.006 + uTime * 0.5);
         float wave2 = sin(vFragPos.x * 0.015 - uTime * 0.3) * sin(vFragPos.z * 0.012 + uTime * 0.7);
         float waves = (wave1 + wave2) * 0.5;
-
-        // Subtle color variation from waves
         result += vec3(0.01, 0.03, 0.06) * waves;
-
-        // Sun glint - specular highlight on water
         float fresnel = 1.0 - max(dot(viewDir, norm), 0.0);
         fresnel = pow(fresnel, 2.0);
         result += vec3(0.05, 0.08, 0.15) * fresnel;
-
-        // Specular sun reflection on wave peaks
         vec3 sunDir = normalize(vec3(0.5, 0.8, 0.3));
         vec3 halfV = normalize(sunDir + viewDir);
         float sunSpec = pow(max(dot(norm, halfV), 0.0), 128.0);
@@ -226,20 +193,15 @@ void main()
         if (scanline < 0.0) result *= 0.7;
     }
 
-    bool isWall = (uColor.r > 0.8 && uColor.b > 0.5 && uColor.g < 0.4);
-    bool isBorder = (uColor.b > 0.8 && uColor.g > 0.8 && uColor.r < 0.4);
-
     if (isWall || isBorder)
     {
-        if (uUseLighting != 0) result *= 0.15;
+        if (uUseLighting != 0) result *= 0.35;
         else result *= 0.6;
-
         float wallGridSize = 3.0;
         vec3 wallCoord = vFragPos * (1.0 / wallGridSize);
         vec3 gridLines = abs(fract(wallCoord - 0.5) - 0.5);
         float lineWeight = 0.08;
         bool onGrid = (gridLines.x < lineWeight || gridLines.y < lineWeight || gridLines.z < lineWeight);
-
         if (onGrid)
         {
             float pulse = (sin(uTime * 3.0) * 0.2) + 1.1;
@@ -248,15 +210,11 @@ void main()
         }
     }
 
-    bool isSideGoal = (uColor.g > 0.9 && uColor.b > 0.3 && uColor.r < 0.1);
     if (isSideGoal)
     {
         float pulse = (sin(uTime * 6.0) * 0.4) + 1.0;
         result += vec3(0.1, 1.0, 0.5) * pulse;
     }
-
-    bool isExit = (uColor.r > 0.9 && uColor.g > 0.8 && uColor.b < 0.2);
-    bool isLockedExit = (uColor.r > 0.35 && uColor.r < 0.45 && uColor.g > 0.35 && uColor.g < 0.45);
 
     if (isExit)
     {
@@ -271,14 +229,12 @@ void main()
         float pulse = (sin(uTime * 2.0) * 0.2) + 0.4;
         result += vec3(0.8, 0.1, 0.1) * pulse;
     }
-    // PBR EMISSIVE -- self-illumination added before fog
+    
     result += uEmissive;
-
-    // DISTANCE FOG (Exponential, Navy Atmosphere)
     float fogDist = length(uViewPos - vFragPos);
     float fogFactor = 1.0 - clamp(exp(-fogDist * 0.000006), 0.0, 1.0);
-    vec3 fogColor = vec3(0.45, 0.55, 0.70); // Bright hazy horizon
-    result = mix(result, fogColor, fogFactor * 0.7); // Cap at 70% fog max
+    vec3 fogColor = vec3(0.55, 0.55, 0.58);  // Neutral grey fog
+    result = mix(result, fogColor, fogFactor * 0.7);
 
     FragColor = vec4(result, baseAlpha);
 }

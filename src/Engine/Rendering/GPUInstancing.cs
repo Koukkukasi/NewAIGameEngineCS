@@ -115,11 +115,18 @@ public class GPUInstancing : IDisposable
             uniform bool useTexture;
             
             void main() {
-                // Basic lighting
                 vec3 norm = normalize(Normal);
+                vec3 viewDir = normalize(-FragPos); // Approximation
+                
+                // V25: Master Grade Lighting (GPU Instanced)
                 float diff = max(dot(norm, -lightDir), 0.0);
-                vec3 diffuse = diff * lightColor;
-                vec3 ambient = ambientColor;
+                vec3 diffuse = diff * lightColor * 1.8;
+                vec3 ambient = ambientColor * 0.8;
+                
+                // Rim light for geometry pop
+                float rim = 1.0 - max(dot(viewDir, norm), 0.0);
+                rim = pow(rim, 3.0);
+                vec3 rimLight = vec3(0.6, 0.8, 1.0) * rim * 0.4;
                 
                 // Sample texture or use instance color
                 vec3 baseColor;
@@ -128,14 +135,12 @@ public class GPUInstancing : IDisposable
                 else
                     baseColor = InstanceColor.rgb;
                 
-                vec3 result = (ambient + diffuse) * baseColor;
+                vec3 result = (ambient + diffuse) * baseColor + rimLight;
                 
-                // Health bar visualization (CustomData.x = health percentage)
-                float health = CustomData.x;
-                if (health > 0.0 && health < 1.0) {
-                    // Add red tint for damaged entities
-                    result = mix(result, vec3(1.0, 0.2, 0.1), (1.0 - health) * 0.3);
-                }
+                // V25: Saturation & Vibrancy Boost
+                float luma = dot(result, vec3(0.299, 0.587, 0.114));
+                result = mix(vec3(luma), result, 1.6); // 60% boost
+                result *= 1.15; // Brightness pop
                 
                 FragColor = vec4(result, InstanceColor.a);
             }";

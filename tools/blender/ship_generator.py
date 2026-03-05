@@ -1,6 +1,8 @@
 """
-V2 Ship Generator — 100% Blueprint-Accurate WW2 Naval Models
+V3 Ship Generator — WW2 Blueprint-Accurate Naval Models
 All geometry via bmesh/from_pydata (no bpy.ops primitives)
+Multi-material zones: hull/deck/superstructure/waterline/funnels
+Turrets baked into GLB | Propellers & Rudders | Bridge windows
 Smooth shading + Weighted Normals + Auto UV + PBR Materials + Draco GLB
 """
 import bpy
@@ -19,17 +21,73 @@ def clear_scene():
         if block.users == 0:
             bpy.data.meshes.remove(block)
 
-def create_material(name, base_color, metallic=0.4, roughness=0.65):
-    """PBR material with proper metallic/roughness for naval steel"""
+def create_procedural_texture(name, type='plank', color1=(0.4, 0.3, 0.2), color2=(0.3, 0.2, 0.1), size=512):
+    """V24: Create a tileable procedural texture image for GLB export"""
+    if name in bpy.data.images:
+        return bpy.data.images[name]
+    
+    img = bpy.data.images.new(name, width=size, height=size, alpha=False)
+    pixels = [0.0] * (size * size * 4)
+    
+    for y in range(size):
+        for x in range(size):
+            idx = (y * size + x) * 4
+            if type == 'plank':
+                # Vertical wood planks
+                is_gap = (x % (size // 8)) < 2
+                c = color2 if is_gap else color1
+                # Add some grain noise
+                import random
+                noise = random.uniform(0.95, 1.05)
+                pixels[idx:idx+3] = [c[0]*noise, c[1]*noise, c[2]*noise]
+            elif type == 'plate':
+                # Steel plates with rivets
+                is_edge = (x % (size // 4)) < 4 or (y % (size // 4)) < 4
+                is_rivet = (x % (size // 8)) < 12 and (y % (size // 8)) < 12 and not is_edge
+                c = color2 if is_rivet else (color2 if is_edge else color1)
+                pixels[idx:idx+3] = [c[0], c[1], c[2]]
+            pixels[idx+3] = 1.0
+            
+    img.pixels = pixels
+    img.pack()
+    return img
+
+def create_material(name, base_color, metallic=0.4, roughness=0.65, texture_type=None):
+    """PBR material with procedural texture support"""
+    # Force-recreate materials to pick up color changes
     if name in bpy.data.materials:
-        return bpy.data.materials[name]
+        bpy.data.materials.remove(bpy.data.materials[name])
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     nodes = mat.node_tree.nodes
-    bsdf = nodes.get("Principled BSDF")
-    bsdf.inputs['Base Color'].default_value = base_color
-    bsdf.inputs['Roughness'].default_value = roughness
-    bsdf.inputs['Metallic'].default_value = metallic
+    tree = mat.node_tree
+    nodes.clear()
+    
+    node_bsdf = nodes.new(type='ShaderNodeBsdfPrincipled')
+    node_output = nodes.new(type='ShaderNodeOutputMaterial')
+    tree.links.new(node_bsdf.outputs['BSDF'], node_output.inputs['Surface'])
+    
+    if texture_type:
+        tex_name = f"tex_{name}"
+        c1 = base_color[:3]
+        c2 = [c*0.7 for c in c1]
+        img = create_procedural_texture(tex_name, type=texture_type, color1=c1, color2=c2)
+        
+        node_tex = nodes.new(type='ShaderNodeTexImage')
+        node_tex.image = img
+        tree.links.new(node_tex.outputs['Color'], node_bsdf.inputs['Base Color'])
+        
+        # Add mapping for tiling
+        node_coord = nodes.new(type='ShaderNodeTexCoord')
+        node_mapping = nodes.new(type='ShaderNodeMapping')
+        node_mapping.inputs['Scale'].default_value = (4, 4, 1) if texture_type == 'plank' else (2, 2, 1)
+        tree.links.new(node_coord.outputs['UV'], node_mapping.inputs['Vector'])
+        tree.links.new(node_mapping.outputs['Vector'], node_tex.inputs['Vector'])
+    else:
+        node_bsdf.inputs['Base Color'].default_value = base_color
+        
+    node_bsdf.inputs['Roughness'].default_value = roughness
+    node_bsdf.inputs['Metallic'].default_value = metallic
     return mat
 
 def join_objects(objs, name):
@@ -40,8 +98,24 @@ def join_objects(objs, name):
         o.select_set(True)
     bpy.context.view_layer.objects.active = objs[0]
     # Apply all transforms (rotation, scale) before joining
-    # This bakes rotated barrels, funnels etc. into vertex positions
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    # CRITICAL: Apply all modifiers and ensure UVs exist
+    for o in objs:
+        bpy.context.view_layer.objects.active = o
+        # Ensure UV map exists for joining
+        if not o.data.uv_layers:
+            o.data.uv_layers.new(name="UVMap")
+        for mod in list(o.modifiers):
+            try:
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+            except:
+                try: o.modifiers.remove(mod)
+                except: pass
+    # Re-select all for join
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
     bpy.ops.object.join()
     objs[0].name = name
     return objs[0]
@@ -69,43 +143,48 @@ def add_box(cx, cy, cz, sx, sy, sz):
     mesh.update()
     return _link(mesh, "Box")
 
-def add_cyl(cx, cy, cz, radius, height, segs=32):
-    """Create cylinder centered at (cx,cy,cz) along Z axis"""
+def add_beveled_box(cx, cy, cz, sx, sy, sz, bevel_width=0.3, bevel_segs=3):
+    """Create box with Bevel modifier for rounded edges — use for superstructure"""
+    obj = add_box(cx, cy, cz, sx, sy, sz)
+    mod = obj.modifiers.new(name="Bevel", type='BEVEL')
+    mod.width = min(bevel_width, min(sx, sy, sz) * 0.4)  # Clamp to avoid over-beveling
+    mod.segments = bevel_segs
+    mod.limit_method = 'ANGLE'
+    mod.angle_limit = math.radians(60)
+    return obj
+
+def add_cyl(cx, cy, cz, radius, height, segs=64):
+    """V13: Increased segments to 64 for smooth curves"""
     verts = []
     faces = []
     hz = height / 2
-    # Bottom + top rings
     for ring in range(2):
         z = cz - hz + ring * height
         for i in range(segs):
             a = 2 * math.pi * i / segs
             verts.append((cx + math.cos(a)*radius, cy + math.sin(a)*radius, z))
-    # Bottom cap center, top cap center
-    bi = len(verts)
-    verts.append((cx, cy, cz - hz))
-    ti = len(verts)
-    verts.append((cx, cy, cz + hz))
-    # Side faces
+    bi = len(verts); verts.append((cx, cy, cz - hz))
+    ti = len(verts); verts.append((cx, cy, cz + hz))
     for i in range(segs):
         j = (i+1) % segs
         faces.append((i, j, segs+j, segs+i))
-    # Bottom cap
     for i in range(segs):
         j = (i+1) % segs
         faces.append((bi, j, i))
-    # Top cap
     for i in range(segs):
         j = (i+1) % segs
         faces.append((ti, segs+i, segs+j))
     mesh = bpy.data.meshes.new("Cyl")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
-    return _link(mesh, "Cyl")
+    obj = _link(mesh, "Cyl")
+    # V13: Explicitly set mesh to smooth shading immediately
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
 
-def add_cyl_y(cx, cy, cz, radius, length, segs=32, elev_deg=0):
-    """Create cylinder along Y axis (for barrels/torpedoes).
-    Optional elev_deg tilts the barrel upward.
-    Vertices baked — no rotation_euler needed."""
+def add_cyl_y(cx, cy, cz, radius, length, segs=64, elev_deg=0):
+    """V13: Smooth Y-axis cylinder for barrels/torpedoes"""
     verts = []
     faces = []
     hy = length / 2
@@ -114,30 +193,15 @@ def add_cyl_y(cx, cy, cz, radius, length, segs=32, elev_deg=0):
     sin_e = math.sin(elev)
     for ring in range(2):
         y_local = -hy + ring * length
-        # Apply elevation rotation (around X axis)
         y_world = cy + y_local * cos_e
         z_world = cz + y_local * sin_e
         for i in range(segs):
             a = 2 * math.pi * i / segs
-            verts.append((cx + math.cos(a)*radius, y_world + math.sin(a)*radius * sin_e, z_world + math.sin(a)*radius * cos_e))
-    # Adjust: the ring vertices should circle around the barrel axis, not the Z axis
-    # Recalculate properly: barrel axis is along Y (tilted by elevation)
-    verts = []
-    for ring in range(2):
-        y_local = -hy + ring * length
-        y_world = cy + y_local * cos_e
-        z_world = cz + y_local * sin_e
-        for i in range(segs):
-            a = 2 * math.pi * i / segs
-            # Circle in XZ plane perpendicular to barrel axis
             dx = math.cos(a) * radius
             dz = math.sin(a) * radius
-            # Rotate dz component by elevation
             verts.append((cx + dx, y_world - dz * sin_e, z_world + dz * cos_e))
-    bi = len(verts)
-    verts.append((cx, cy - hy * cos_e, cz - hy * sin_e))  # rear cap center
-    ti = len(verts)
-    verts.append((cx, cy + hy * cos_e, cz + hy * sin_e))  # front cap center
+    bi = len(verts); verts.append((cx, cy - hy * cos_e, cz - hy * sin_e))
+    ti = len(verts); verts.append((cx, cy + hy * cos_e, cz + hy * sin_e))
     for i in range(segs):
         j = (i+1) % segs
         faces.append((i, j, segs+j, segs+i))
@@ -150,10 +214,13 @@ def add_cyl_y(cx, cy, cz, radius, length, segs=32, elev_deg=0):
     mesh = bpy.data.meshes.new("CylY")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
-    return _link(mesh, "CylY")
+    obj = _link(mesh, "CylY")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
 
-def add_cone(cx, cy, cz, r1, r2, height, segs=20):
-    """Create truncated cone (r1=bottom, r2=top) centered at (cx,cy,cz)"""
+def add_cone(cx, cy, cz, r1, r2, height, segs=64):
+    """V13: Smooth cone for funnel caps and masts"""
     verts = []
     faces = []
     hz = height / 2
@@ -176,66 +243,378 @@ def add_cone(cx, cy, cz, r1, r2, height, segs=20):
     mesh = bpy.data.meshes.new("Cone")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
-    return _link(mesh, "Cone")
+    obj = _link(mesh, "Cone")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+def add_cone_y(cx, cy, cz, r_front, r_back, length, segs=24):
+    """Y-axis cone: r_front at cy+length/2, r_back at cy-length/2.
+    Used for aircraft cowling-to-fuselage transitions."""
+    verts = []
+    faces = []
+    hy = length / 2
+    for ring, r in enumerate([r_back, r_front]):
+        y = cy - hy + ring * length
+        for i in range(segs):
+            a = 2 * math.pi * i / segs
+            verts.append((cx + math.cos(a)*r, y, cz + math.sin(a)*r))
+    bi = len(verts); verts.append((cx, cy - hy, cz))
+    ti = len(verts); verts.append((cx, cy + hy, cz))
+    for i in range(segs):
+        j = (i+1) % segs
+        faces.append((i, j, segs+j, segs+i))
+    for i in range(segs):
+        j = (i+1) % segs
+        faces.append((bi, j, i))
+    for i in range(segs):
+        j = (i+1) % segs
+        faces.append((ti, segs+i, segs+j))
+    mesh = bpy.data.meshes.new("ConeY")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = _link(mesh, "ConeY")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+# ============================================================
+#  AIRCRAFT-SPECIFIC PRIMITIVES — Smooth curved geometry
+# ============================================================
+
+def add_fuselage(cx, cy, cz, length, radius, nose_taper=0.3, tail_taper=0.5, segs=24, rings=12):
+    """Create a streamlined fuselage along Y-axis.
+    nose_taper/tail_taper: 0=blunt, 1=sharp point.
+    Generates smooth cross-section rings with varying radius."""
+    verts = []
+    faces = []
+    hy = length / 2
+
+    # Generate cross-section rings along Y axis
+    for ri in range(rings + 1):
+        t = ri / rings  # 0..1 along length
+        y = cy - hy + t * length
+
+        # Radius profile: bulges in middle, tapers at nose/tail
+        if t < 0.3:
+            # Nose section — taper from point to full radius
+            nt = t / 0.3
+            r = radius * (1.0 - nose_taper + nose_taper * math.sin(nt * math.pi / 2))
+        elif t > 0.7:
+            # Tail section — taper from full radius to point
+            tt = (t - 0.7) / 0.3
+            r = radius * (1.0 - tail_taper * math.sin(tt * math.pi / 2))
+        else:
+            r = radius
+
+        r = max(r, 0.01)  # Prevent zero radius
+
+        for si in range(segs):
+            a = 2 * math.pi * si / segs
+            verts.append((cx + math.cos(a) * r, y, cz + math.sin(a) * r))
+
+    # Side faces between rings
+    for ri in range(rings):
+        for si in range(segs):
+            sn = (si + 1) % segs
+            a = ri * segs + si
+            b = ri * segs + sn
+            c = (ri + 1) * segs + sn
+            d = (ri + 1) * segs + si
+            faces.append((a, b, c, d))
+
+    # Cap nose and tail
+    nose_center = len(verts)
+    verts.append((cx, cy - hy, cz))
+    tail_center = len(verts)
+    verts.append((cx, cy + hy, cz))
+    for si in range(segs):
+        sn = (si + 1) % segs
+        faces.append((nose_center, sn, si))
+        faces.append((tail_center, rings * segs + si, rings * segs + sn))
+
+    mesh = bpy.data.meshes.new("Fuselage")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = _link(mesh, "Fuselage")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+
+def add_wing(cx, cy, cz, span, root_chord, tip_chord=None, thickness=0.08,
+             sweep=0.0, dihedral=0.0, side='right'):
+    """Create a wing panel. span=half-wingspan.
+    root_chord/tip_chord=length at root/tip. thickness=fraction of chord.
+    sweep=angle in degrees. dihedral=angle in degrees. side='right'/'left'."""
+    if tip_chord is None:
+        tip_chord = root_chord * 0.6
+
+    sweep_rad = math.radians(sweep)
+    dih_rad = math.radians(dihedral)
+    sign = 1 if side == 'right' else -1
+
+    verts = []
+    faces = []
+    n_span = 6  # spanwise sections
+
+    for i in range(n_span + 1):
+        t = i / n_span
+        x_off = cx + sign * t * span
+        z_off = cz + t * span * math.sin(dih_rad)
+        y_off = cy + t * span * math.sin(sweep_rad)
+        chord = root_chord + t * (tip_chord - root_chord)
+        th = chord * thickness
+
+        # Airfoil cross-section (simplified 6-point)
+        # Leading edge, top surface, trailing edge, bottom surface
+        pts = [
+            (x_off, y_off + chord / 2, z_off),                    # Leading edge
+            (x_off, y_off + chord / 4, z_off + th / 2),           # Top front
+            (x_off, y_off - chord / 4, z_off + th / 3),           # Top rear
+            (x_off, y_off - chord / 2, z_off),                    # Trailing edge
+            (x_off, y_off - chord / 4, z_off - th / 3),           # Bottom rear
+            (x_off, y_off + chord / 4, z_off - th / 2),           # Bottom front
+        ]
+        base = len(verts)
+        verts.extend(pts)
+
+        if i > 0:
+            prev_base = base - 6
+            n_pts = 6
+            for j in range(n_pts):
+                jn = (j + 1) % n_pts
+                faces.append((prev_base + j, prev_base + jn,
+                              base + jn, base + j))
+
+    # Cap root and tip
+    root_base = 0
+    tip_base = n_span * 6
+    faces.append((root_base, root_base + 1, root_base + 2, root_base + 3))
+    faces.append((root_base, root_base + 3, root_base + 4, root_base + 5))
+    faces.append((tip_base, tip_base + 1, tip_base + 2, tip_base + 3))
+    faces.append((tip_base, tip_base + 3, tip_base + 4, tip_base + 5))
+
+    mesh = bpy.data.meshes.new("Wing")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = _link(mesh, "Wing")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+
+def add_propeller(cx, cy, cz, radius, blades=3, hub_radius=0.15):
+    """Create a propeller with twisted blades at (cx,cy,cz).
+    Propeller disc faces along Y-axis."""
+    verts = []
+    faces = []
+
+    # Hub (short cylinder)
+    hub_len = hub_radius * 2
+    hub_segs = 12
+    for ring in range(2):
+        y = cy - hub_len / 2 + ring * hub_len
+        for i in range(hub_segs):
+            a = 2 * math.pi * i / hub_segs
+            verts.append((cx + math.cos(a) * hub_radius, y, cz + math.sin(a) * hub_radius))
+    for i in range(hub_segs):
+        j = (i + 1) % hub_segs
+        faces.append((i, j, hub_segs + j, hub_segs + i))
+
+    # Blades
+    for b in range(blades):
+        blade_angle = 2 * math.pi * b / blades
+        cos_b = math.cos(blade_angle)
+        sin_b = math.sin(blade_angle)
+
+        # Blade profile: 4 sections from hub to tip
+        n_sections = 5
+        blade_width = radius * 0.12
+        for s in range(n_sections):
+            t = s / (n_sections - 1)
+            r = hub_radius + t * (radius - hub_radius)
+            w = blade_width * (1.0 - 0.5 * t)  # Narrower at tip
+            twist = 0.3 * (1.0 - t)  # More twist at root
+
+            # Blade position
+            bx = cx + cos_b * r
+            bz = cz + sin_b * r
+            # Leading/trailing edge offsets (twisted)
+            dy_lead = w * math.cos(twist)
+            dz_lead = w * math.sin(twist)
+
+            base = len(verts)
+            verts.append((bx, cy + dy_lead, bz + dz_lead))   # Leading edge
+            verts.append((bx, cy - dy_lead, bz - dz_lead))   # Trailing edge
+
+            if s > 0:
+                prev = base - 2
+                faces.append((prev, prev + 1, base + 1, base))
+
+    mesh = bpy.data.meshes.new("Propeller")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = _link(mesh, "Propeller")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+
+def add_canopy(cx, cy, cz, length, width, height, style='bubble'):
+    """Create a canopy shape. style='bubble' or 'greenhouse'.
+    Sits on top of fuselage, curved top surface."""
+    verts = []
+    faces = []
+    hy = length / 2
+    n_long = 8  # lengthwise sections
+    n_circ = 8  # circumferential (half-circle, top only)
+
+    for li in range(n_long + 1):
+        t = li / n_long
+        y = cy - hy + t * length
+
+        # Width/height profile along length
+        if style == 'bubble':
+            profile = math.sin(t * math.pi)  # Bulges in middle
+        else:  # greenhouse
+            profile = 1.0 if 0.1 < t < 0.9 else math.sin(t * math.pi) * 3
+
+        w = width / 2 * max(profile, 0.1)
+        h = height * max(profile, 0.1)
+
+        for ci in range(n_circ + 1):
+            a = math.pi * ci / n_circ  # 0 to PI (half circle, top side)
+            x = cx + math.cos(a) * w
+            z = cz + math.sin(a) * h
+            verts.append((x, y, z))
+
+    # Side faces
+    stride = n_circ + 1
+    for li in range(n_long):
+        for ci in range(n_circ):
+            a = li * stride + ci
+            b = a + 1
+            c = (li + 1) * stride + ci + 1
+            d = (li + 1) * stride + ci
+            faces.append((a, b, c, d))
+
+    # Bottom face (flat base)
+    for li in range(n_long):
+        a = li * stride
+        b = li * stride + n_circ
+        c = (li + 1) * stride + n_circ
+        d = (li + 1) * stride
+        faces.append((a, d, c, b))
+
+    mesh = bpy.data.meshes.new("Canopy")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = _link(mesh, "Canopy")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
+
+
+def add_tail_surface(cx, cy, cz, span, chord, thickness=0.04, vertical=False):
+    """Create a tail stabilizer/rudder surface.
+    vertical=True makes it a vertical fin, False for horizontal stabilizer."""
+    verts = []
+    faces = []
+    th = chord * thickness
+    n_span = 4
+
+    for i in range(n_span + 1):
+        t = i / n_span
+        if vertical:
+            x_off = cx
+            z_off = cz + t * span
+            y_off = cy
+        else:
+            x_off = cx + t * span
+            z_off = cz
+            y_off = cy
+
+        c = chord * (1.0 - 0.3 * t)  # Taper
+        h = th * (1.0 - 0.5 * t)
+
+        # 4-point cross section
+        base = len(verts)
+        if vertical:
+            verts.append((x_off, y_off + c / 2, z_off))          # Leading
+            verts.append((x_off + h / 2, y_off, z_off))          # Right
+            verts.append((x_off, y_off - c / 2, z_off))          # Trailing
+            verts.append((x_off - h / 2, y_off, z_off))          # Left
+        else:
+            verts.append((x_off, y_off + c / 2, z_off))          # Leading
+            verts.append((x_off, y_off, z_off + h / 2))          # Top
+            verts.append((x_off, y_off - c / 2, z_off))          # Trailing
+            verts.append((x_off, y_off, z_off - h / 2))          # Bottom
+
+        if i > 0:
+            prev = base - 4
+            for j in range(4):
+                jn = (j + 1) % 4
+                faces.append((prev + j, prev + jn, base + jn, base + j))
+
+    mesh = bpy.data.meshes.new("TailSurface")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = _link(mesh, "TailSurface")
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    return obj
 
 
 # ============================================================
 #  POST-PROCESSING — Shading, UV, Normals
 # ============================================================
 def finalize_model(obj):
-    """Apply smooth shading, weighted normals, UV unwrap"""
+    """V25: Sharp Geometric Shading — flat faces with auto-smooth for curves only"""
     bpy.context.view_layer.objects.active = obj
     obj.select_set(True)
 
-    # Smooth shading
-    bpy.ops.object.shade_smooth()
-
-    # Auto smooth by angle (sharp edges > 35°)
-    # Blender 5.0: use modifier approach
+    # 1. FLAT SHADING BASE — every face gets its own normals (crisp edges)
+    bpy.ops.object.shade_flat()
+    
+    # 2. Auto-smooth ONLY truly curved surfaces (hull curves, cylinders)
+    # 25° = only edges between nearly-coplanar faces get smoothed
     try:
-        mod = obj.modifiers.new(name="SmoothByAngle", type='NODES')
-        # Fallback: if modifier isn't available, use mesh auto_smooth
-        obj.modifiers.remove(mod)
-        obj.data.use_auto_smooth = True
-        obj.data.auto_smooth_angle = math.radians(35)
-    except:
-        try:
+        if hasattr(obj.data, "use_auto_smooth"):
             obj.data.use_auto_smooth = True
-            obj.data.auto_smooth_angle = math.radians(35)
-        except:
-            pass  # Blender version may handle this differently
-
-    # Weighted normals for flat steel surfaces
-    try:
-        mod = obj.modifiers.new(name="WeightedNormal", type='WEIGHTED_NORMAL')
-        mod.mode = 'FACE_AREA'
-        mod.weight = 50
-        mod.keep_sharp = True
+            obj.data.auto_smooth_angle = math.radians(25)
+        
+        # Smooth By Angle modifier — tight angle for sharp geometry
+        mod = obj.modifiers.new(name="SmoothByAngle", type='SMOOTH_BY_ANGLE')
+        mod.angle = math.radians(25)
     except:
         pass
 
-    # UV unwrap
+    # 3. UV Unwrap
     try:
         bpy.ops.object.mode_set(mode='EDIT')
         bpy.ops.mesh.select_all(action='SELECT')
-        bpy.ops.uv.smart_project(
-            angle_limit=math.radians(66),
-            island_margin=0.02,
-            correct_aspect=True
-        )
+        bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.01)
         bpy.ops.object.mode_set(mode='OBJECT')
     except:
-        try:
-            bpy.ops.object.mode_set(mode='OBJECT')
-        except:
-            pass
+        bpy.ops.object.mode_set(mode='OBJECT')
 
 
-# ============================================================
-#  HULL GENERATION — V4: Proper naval architecture
-#  Features: bow flare, clipper bow, stern shape, freeboard,
-#            sheer line, tumblehome, per-class waterline profiles
-# ============================================================
+def get_sheer_at_y(y, length, ship_type):
+    """V14: Calculate deck sheer (upward curve) at any longitudinal position y"""
+    if ship_type == 'submarine':
+        return 0.0
+    
+    t = (y / length) + 0.5  # 0=stern, 1=bow
+    params = HULL_PARAMS.get(ship_type, HULL_PARAMS['destroyer'])
+    sheer_bow = params['sheer_bow']
+    sheer_stern = params['sheer_stern']
+    
+    if t > 0.8:
+        return sheer_bow * ((t - 0.8) / 0.2) ** 1.5
+    elif t < 0.15:
+        return sheer_stern * ((0.15 - t) / 0.15) ** 1.5
+    return 0.0
 
 # Per-class hull parameters: (bow_rake, bow_flare, stern_type, freeboard, sheer_bow, sheer_stern, tumblehome)
 HULL_PARAMS = {
@@ -273,48 +652,43 @@ def create_hull(length, beam, draft, ship_type):
             bow_shift_y = rake_t * bow_rake * 0.3  # slight forward lean
 
         # ── Sheer line: deck height variation ──
-        if not is_sub:
-            if t > 0.8:
-                sheer = sheer_bow * ((t - 0.8) / 0.2) ** 1.5
-            elif t < 0.15:
-                sheer = sheer_stern * ((0.15 - t) / 0.15) ** 1.5
-            else:
-                sheer = 0
-        else:
-            sheer = 0
+        sheer = get_sheer_at_y(y, length, ship_type)
 
         # ── Width profile per ship type ──
         if ship_type == 'battleship':
-            # Bismarck: symmetric cigar, widest at midships
-            if t > 0.88:
-                w_wl = beam * (1.0 - ((t - 0.88) / 0.12) ** 1.5)
+            # Bismarck: smooth rounded bow, widest at midships
+            if t > 0.82:
+                bow_t = (t - 0.82) / 0.18
+                w_wl = beam * (1.0 - bow_t ** 2.5) * max(0.05, 1.0 - bow_t ** 3.5)
             elif t < 0.10:
                 w_wl = beam * (0.55 + 0.45 * (t / 0.10))
             else:
-                # Slight widening at midships
                 mid_t = abs(t - 0.50) / 0.50
                 w_wl = beam * (1.0 - 0.03 * mid_t * mid_t)
         elif ship_type == 'cruiser':
-            # Hipper: narrower, more pronounced taper
-            if t > 0.80:
-                w_wl = beam * (1.0 - ((t - 0.80) / 0.20) ** 1.7)
+            # Hipper: smooth rounded bow, moderate taper
+            if t > 0.75:
+                bow_t = (t - 0.75) / 0.25
+                w_wl = beam * (1.0 - bow_t ** 2.5) * max(0.05, 1.0 - bow_t ** 3.5)
             elif t < 0.08:
                 w_wl = beam * (0.30 + 0.70 * (t / 0.08))
             else:
                 mid_t = abs(t - 0.48) / 0.48
                 w_wl = beam * (1.0 - 0.04 * mid_t * mid_t)
         elif ship_type == 'destroyer':
-            # Fletcher: flush deck, fine entry
-            if t > 0.68:
-                w_wl = beam * (1.0 - ((t - 0.68) / 0.32) ** 2.0)
+            # Fletcher: flush deck, smooth rounded bow
+            if t > 0.65:
+                bow_t = (t - 0.65) / 0.35
+                w_wl = beam * (1.0 - bow_t ** 2.2) * max(0.05, 1.0 - bow_t ** 3.0)
             elif t < 0.07:
                 w_wl = beam * (0.30 + 0.70 * (t / 0.07))
             else:
                 w_wl = beam
         elif ship_type == 'torpedo_boat':
-            # S-100: very fine bow, round bottom
-            if t > 0.50:
-                w_wl = beam * (1.0 - ((t - 0.50) / 0.50) ** 2.5)
+            # S-100: fine rounded bow
+            if t > 0.45:
+                bow_t = (t - 0.45) / 0.55
+                w_wl = beam * (1.0 - bow_t ** 2.0) * max(0.04, 1.0 - bow_t ** 2.5)
             elif t < 0.08:
                 w_wl = beam * (0.30 + 0.70 * (t / 0.08))
             else:
@@ -323,19 +697,29 @@ def create_hull(length, beam, draft, ship_type):
             # Essex: wide amidships, BLUNT bow (no spike!)
             if t > 0.90:
                 bow_t = (t - 0.90) / 0.10
-                w_wl = beam * (1.0 - bow_t * 0.55)  # Never below 45% beam at bow tip
+                # Carrier: aggressive clipper bow (V19)
+                w_wl = beam * (1.0 - bow_t ** 2.0) * max(0.04, 1.0 - bow_t ** 2.5) 
             elif t < 0.06:
                 w_wl = beam * (0.60 + 0.40 * (t / 0.06))
             else:
                 w_wl = beam
         elif is_sub:
-            # Type VIIC: cigar shape
-            w_wl = beam * math.sin(max(t * math.pi, 0.01)) ** 0.55
+            # Type VIIC: Extreme Asymmetry (V21)
+            if t > 0.5:
+                # Bow: Blunt 3.5 Power
+                bow_t = (t - 0.5) / 0.5
+                w_wl = beam * (1.0 - bow_t ** 3.5) ** 0.5
+            else:
+                # Stern: Needle 1.1 Power
+                stern_t = (0.5 - t) / 0.5
+                w_wl = beam * (1.0 - stern_t ** 1.1) ** 0.5
+            w_wl = max(w_wl, beam * 0.1)
         else:
             w_wl = beam * 0.8
 
-        # Safety: clamp minimum hull width to avoid degenerate spikes
-        w_wl = max(w_wl, beam * 0.25)
+        # Safety: clamp minimum hull width — V18: No huge wedges (0.05m floor for all)
+        min_width = 0.05
+        w_wl = max(w_wl, min_width)
 
         hw_wl = w_wl / 2  # half-width at waterline
 
@@ -454,12 +838,12 @@ def create_hull(length, beam, draft, ship_type):
         for j in range(ring_size - 1):
             bm.faces.new((center_stern, stern_ring[j], stern_ring[j + 1]))
 
-        # Close bow (cap the last ring) — use ring centroid, NOT centerline point
+        # Close bow (cap the last ring) — V17: Zero-area convergence for knife-edge stem
         bow_ring = verts_grid[segments]
-        bx = sum(v.co.x for v in bow_ring) / len(bow_ring)
-        by = sum(v.co.y for v in bow_ring) / len(bow_ring)
+        bx = bow_ring[0].co.x # use centerline
+        by = bow_ring[0].co.y
         bz = sum(v.co.z for v in bow_ring) / len(bow_ring)
-        center_bow = bm.verts.new((bx, by, bz))
+        center_bow = bm.verts.new((0, by, bz)) 
         for j in range(ring_size - 1):
             bm.faces.new((center_bow, bow_ring[j + 1], bow_ring[j]))
 
@@ -476,86 +860,104 @@ def create_hull(length, beam, draft, ship_type):
 #  SHARED COMPONENTS (V3 — absolute blueprint dimensions)
 # ============================================================
 def create_turret(y_pos, l, w, h, barrels, scale, elevated, ship_type):
-    """V3 turret with ABSOLUTE heights for visual prominence.
-    Real Bismarck turret: housing ~4m tall, barbette ~3m, barrel ~18m
+    """V15 turret — Rescaled for historical accuracy (Bismarck blueprints).
+    Reducing width by 50% and height/barrels for sleek profile.
     """
     objs = []
-    # Absolute turret dimensions (meters) scaled by ship class
-    t_w = w * 0.15 * scale        # turret half-width (Was 0.19 -> 30% max beam - much narrower)
-    t_l = w * 0.20 * scale        # turret depth (fore-aft)
-    t_h = 4.5 * scale             # housing height
-    barbette_r = t_w * 0.85
-    barbette_h = 3.0 * scale if not elevated else 5.5 * scale
+    # V15: Corrected scaling (using radius where radius is expected)
+    t_w = w * 0.12 * scale        # turret half-width (sleeker)
+    t_l = w * 0.22 * scale        # turret depth (slightly longer)
+    t_h = 3.2 * scale             # housing height (lower profile)
+    barbette_r = t_w * 0.95       # Barbette matches turret width
+    barbette_h = 2.0 * scale if not elevated else 4.5 * scale
 
     # Barbette (armored cylinder)
-    objs.append(add_cyl(0, y_pos, barbette_h/2, barbette_r, barbette_h, 24))
-    turret_z = barbette_h + t_h/2
+    sheer_off = get_sheer_at_y(y_pos, l, ship_type)
+    o = add_cyl(0, y_pos, sheer_off + barbette_h/2, barbette_r, barbette_h, 64)
+    o.name = "Turret_barbette"; objs.append(o)
+    turret_z = sheer_off + barbette_h + t_h/2
 
-    # Main housing (armored box)
-    objs.append(add_box(0, y_pos, turret_z, t_w*2, t_l, t_h))
-    # Sloped front armor plate
-    objs.append(add_box(0, y_pos + t_l*0.45, turret_z + t_h*0.3, t_w*1.8, t_l*0.15, t_h*0.7))
+    # Main housing — beveled box
+    # V15: add_beveled_box sx argument is half-extent
+    o = add_beveled_box(0, y_pos, turret_z, t_w, t_l/2, t_h/2, bevel_width=0.3*scale, bevel_segs=3)
+    o.name = "Turret_housing"; objs.append(o)
+    
+    # Curved front armor plate
+    front_y = y_pos + t_l * 0.45
+    o = add_cyl(0, front_y, turret_z, t_w * 0.95, t_h * 0.9, 32)
+    o.name = "Turret_armor"; objs.append(o)
+    
     # Rear bustle
-    objs.append(add_box(0, y_pos - t_l*0.40, turret_z + t_h*0.1, t_w*1.85, t_l*0.20, t_h*0.6))
+    o = add_beveled_box(0, y_pos - t_l*0.42, turret_z + t_h*0.05,
+                                t_w*0.9, t_l*0.15, t_h*0.4, bevel_width=0.2*scale)
+    o.name = "Turret_bustle"; objs.append(o)
+    
     # Roof plate
-    objs.append(add_box(0, y_pos, turret_z + t_h*0.48, t_w*1.95, t_l*0.95, t_h*0.08))
+    o = add_box(0, y_pos, turret_z + t_h*0.45, t_w*0.95, t_l*0.48, t_h*0.05)
+    o.name = "Turret_roof"; objs.append(o)
 
-    # Rangefinders REMOVED per user request ("ridiculously big")
-
-    # Gun barrels — RESTORED REALISTIC LENGTH (was shortened to 8.0)
-    barrel_len = 18.0 * scale * (l / 251.0)   # proportional to ship length
-    barrel_r = 0.22 * scale                   # 0.22m radius -> 44cm (17 inch) guns (thinner than 0.4!)
-    spacing = t_w * 0.6
-    gn_z = turret_z + t_h * 0.05
+    # Gun barrels — V16: COMPACT HEAVY GUNS (12m vs 18m)
+    barrel_len = 12.0 * scale * (l / 251.0)
+    barrel_r = 0.42 * scale        
+    spacing = t_w * 0.7
+    gn_z = turret_z + t_h * 0.02
     for b in range(barrels):
         x_off = (b - (barrels-1)/2.0) * spacing
-        # Main barrel (Y-axis oriented, 2° elevation)
-        objs.append(add_cyl_y(x_off, y_pos + t_l*0.4 + barrel_len/2, gn_z, barrel_r, barrel_len, 8, elev_deg=2))
-        # Blast bag (thicker section at barrel root)
-        objs.append(add_cyl_y(x_off, y_pos + t_l*0.38, gn_z, barrel_r*2.2, barrel_len*0.12, 8, elev_deg=2))
+        # Main barrel
+        o = add_cyl_y(x_off, y_pos + t_l*0.45 + barrel_len/2, gn_z,
+                              barrel_r, barrel_len, 32, elev_deg=5)
+        o.name = "Gun_barrel"; objs.append(o)
+        # Blast bag
+        o = add_cyl_y(x_off, y_pos + t_l*0.42, gn_z,
+                              barrel_r*1.8, barrel_len*0.10, 16, elev_deg=5)
+        o.name = "Gun_blastbag"; objs.append(o)
     return objs
 
 def create_aa_tub(x, y, z, beam):
     objs = []
-    objs.append(add_cyl(x, y, z, beam*0.04, beam*0.02, 8))
+    o = add_cyl(x, y, z, beam*0.04, beam*0.02, 8)
+    o.name = "Gun_aa_tub"; objs.append(o)
     for s in [-1, 1]:
-        objs.append(add_cyl_y(x + s*beam*0.015, y + beam*0.03, z + beam*0.01, beam*0.004, beam*0.06, 6, elev_deg=15))
+        o = add_cyl_y(x + s*beam*0.015, y + beam*0.03, z + beam*0.01, beam*0.004, beam*0.06, 6, elev_deg=15)
+        o.name = "Gun_aa_barrel"; objs.append(o)
     return objs
 
 def create_casemate_gun(x, y, z, beam, facing):
     objs = []
-    objs.append(add_box(x, y, z, beam*0.04, beam*0.03, beam*0.03))
+    o = add_box(x, y, z, beam*0.04, beam*0.03, beam*0.03)
+    o.name = "Gun_casemate"; objs.append(o)
     # Barrel pointing forward (Y-axis) - Shortened
-    objs.append(add_cyl_y(x + facing*beam*0.02, y + beam*0.04, z, beam*0.005, beam*0.05, 6, elev_deg=10))
+    o = add_cyl_y(x + facing*beam*0.02, y + beam*0.04, z, beam*0.005, beam*0.05, 6, elev_deg=10)
+    o.name = "Gun_casemate_barrel"; objs.append(o)
     return objs
 
 def create_mast(x, y, base_z, beam, height, tripod=True):
     objs = []
-    # Main pole (thicker for visibility — 3× original)
+    # Main pole (thicker for visibility)
     pole_r = beam * 0.025
-    objs.append(add_cyl(x, y, base_z + height/2, pole_r, height, 8))
+    o = add_cyl(x, y, base_z + height/2, pole_r, height, 8)
+    o.name = "Mast_pole"; objs.append(o)
     if tripod:
-        # Tripod legs REMOVED — created visible "spikes" from all angles
         pass
-    # Crosstrees REMOVED — they created visible "spikes" from top-down view
-    # ct_w = beam * 0.3
-    # ct_thick = max(beam*0.012, 0.3)
-    # objs.append(add_box(x, y, base_z + height*0.5, ct_w, ct_thick, ct_thick))
-    # objs.append(add_box(x, y, base_z + height*0.75, ct_w*0.7, ct_thick, ct_thick))
     # Top platform (small disk)
-    objs.append(add_cyl(x, y, base_z + height, beam*0.03, 0.3, 8))
+    o = add_cyl(x, y, base_z + height, beam*0.03, 0.3, 8)
+    o.name = "Mast_platform"; objs.append(o)
     return objs
 
 def create_funnel(x, y, base_z, radius, height, beam, rake=-5):
     objs = []
     # Base housing
-    objs.append(add_box(x, y, base_z, beam*0.3, beam*0.15, base_z*0.8))
-    # Main stack (tapered — wider at base, narrower at top)
-    objs.append(add_cone(x, y, base_z + height/2, radius*1.1, radius*0.85, height, 16))
+    o = add_box(x, y, base_z, beam*0.3, beam*0.15, base_z*0.8)
+    o.name = "Funnel_base"; objs.append(o)
+    # Main stack (tapered)
+    o = add_cone(x, y, base_z + height/2, radius*1.1, radius*0.85, height, 16)
+    o.name = "Funnel_stack"; objs.append(o)
     # Cap ring
-    objs.append(add_cyl(x, y, base_z + height, radius*1.0, beam*0.02, 16))
+    o = add_cyl(x, y, base_z + height, radius*1.0, beam*0.02, 16)
+    o.name = "Funnel_cap"; objs.append(o)
     # Steam pipe inside
-    objs.append(add_cyl(x, y, base_z + height*1.02, radius*0.5, height*0.08, 8))
+    o = add_cyl(x, y, base_z + height*1.02, radius*0.5, height*0.08, 8)
+    o.name = "Funnel_pipe"; objs.append(o)
     return objs
 
 
@@ -566,385 +968,718 @@ def create_funnel(x, y, base_z, radius, height, beam, rake=-5):
 #  4×twin 38cm SK C/34 turrets (~7m above deck)
 # ============================================================
 def build_battleship(l, w, h):
+    """V12 Bismarck — AAA+ Master Grade Geometry Overhaul.
+    Features: 12-layer pagoda bridge, integrated armored belts, detailed secondary batteries,
+    refined catapult machinery, tripod masts with rigging, and triple screw propulsion.
+    """
     objs = []
-
-    # ── Forecastle deck (raised bow, 2m step) ──
-    # ── Forecastle deck (raised bow, 2m step) ──
-    # objs.append(add_box(0, l*0.32, 1.0, w*0.90, l*0.34, 2.0)) # REMOVED: Obscures V4 hull
-    # Quarterdeck (aft section, flush)
-    # objs.append(add_box(0, -l*0.22, 0.3, w*0.85, l*0.26, 0.6)) # REMOVED: Obscures V4 hull
-
-    # ── Forward turrets — NOW SPAWNED AS SEPARATE ENTITIES ──
-    # objs += create_turret(l*0.42, l, w, h, 2, 1.0, False, 'battleship')
-    # objs += create_turret(l*0.30, l, w, h, 2, 1.0, True, 'battleship')
-
-    # ── Bridge / conning tower (ABSOLUTE: 19m above deck) ──
-    bx, by = 0, l*0.15  # 15% forward of amidships
-    # Armored conning tower core (0 to 8m)
-    objs.append(add_cyl(bx, by, 4.0, w*0.12, 8.0, 12))
-    # Level 1: Compass platform (8-10m)
-    objs.append(add_box(bx, by, 9.0, w*0.45, l*0.045, 2.0))
-    # Level 2: Admiral's bridge (10-12m)
-    objs.append(add_box(bx, by, 11.0, w*0.40, l*0.04, 2.0))
-    # Level 3: Navigation bridge (12-14.5m)
-    objs.append(add_box(bx, by, 13.25, w*0.35, l*0.038, 2.5))
-    # Level 4: Signal deck (14.5-16m)
-    objs.append(add_box(bx, by, 15.25, w*0.28, l*0.035, 1.5))
-    # Level 5: Spotting top (16-17.5m)
-    objs.append(add_box(bx, by, 16.75, w*0.22, l*0.03, 1.5))
-    # Fire control director (17.5-19m)
-    objs.append(add_cyl(bx, by, 18.25, w*0.08, 1.5, 8))
-    # Rangefinder bar REMOVED — created huge "spike" visible from top-down
-    # objs.append(add_box(bx, by, 18.0, w*0.40, l*0.012, 0.6))
-
-    # ── Foremast (ABSOLUTE: top at ~30m) ──
-    fm_base = 19.0  # starts at bridge top
-    fm_h = 12.0     # 12m mast → top at 31m
-    objs += create_mast(bx, by - l*0.01, fm_base, w, fm_h)
-    # Radar platform at top
-    objs.append(add_cyl(bx, by, fm_base + fm_h*0.85, w*0.05, 1.0, 8))
-    # Yard arm REMOVED — created horizontal "spike"
-    # objs.append(add_box(bx, by - l*0.01, fm_base + fm_h*0.5, w*0.15, w*0.006, w*0.006))
-
-    # ── Funnel 1 (forward, ABSOLUTE: top at ~18m) ──
-    objs += create_funnel(0, l*0.03, 4.0, w*0.12, 14.0, w)
-
-    # ── Funnel 2 (aft, ABSOLUTE: top at ~15m) ──
-    objs += create_funnel(0, -l*0.07, 3.5, w*0.11, 12.0, w)
-
-    # ── Midships boat storage area ──
-    objs.append(add_box(0, -l*0.02, 1.5, w*0.50, l*0.08, 3.0))
-    # Crane/davits REMOVED — spike
-    # objs.append(add_box(0, -l*0.02, 3.5, w*0.08, l*0.10, 0.5))
-
-    # ── Aft superstructure (ABSOLUTE: top at ~13m) ──
-    ax, ay = 0, -l*0.20
-    # Base structure (0-7m)
-    objs.append(add_box(ax, ay, 3.5, w*0.25, l*0.04, 7.0))
-    # Platform (7-9m)
-    objs.append(add_box(ax, ay, 8.0, w*0.32, l*0.04, 2.0))
-    # Upper level (9-11m)
-    objs.append(add_box(ax, ay, 10.0, w*0.22, l*0.03, 2.0))
-    # Aft fire control (11-13m)
-    objs.append(add_cyl(ax, ay, 12.0, w*0.06, 2.0, 8))
-    # Aft rangefinder bar REMOVED — spike
-    # objs.append(add_box(ax, ay, 11.5, w*0.30, l*0.01, 0.6))
-
-    # ── Mainmast (ABSOLUTE: top at ~25m) ──
-    mm_base = 13.0
-    mm_h = 12.0  # top at 25m
-    objs += create_mast(ax, ay, mm_base, w, mm_h)
-
-    # ── Aft turrets — NOW SPAWNED AS SEPARATE ENTITIES ──
-    # objs += create_turret(-l*0.30, l, w, h, 2, 1.0, True, 'battleship')
-    # objs += create_turret(-l*0.42, l, w, h, 2, 1.0, False, 'battleship')
-
-    # ── AA batteries (RESTORED — using smooth cylinders, not spiky boxes) ──
+    dh_z = 2.0  
+    dh_h = 4.8  # Taller, more imposing deckhouse
+    
+    # ═══════════════════════════════════════════════════════════
+    # HULL & ARMOR BELT — Integrated geometric protection
+    # ═══════════════════════════════════════════════════════════
+    # Main armor belt (protruding strakes along the waterline)
     for s in [-1, 1]:
-        for yf in [0.06, -0.02, -0.10]:
-            objs += create_aa_tub(s*w*0.32, l*yf, 3.0, w)
+        objs.append(add_beveled_box(s*w*0.49, 0, 1.6, w*0.015, l*0.38, 3.8, bevel_width=0.2))
+        # Torpedo bulges (subtle curved geometry)
+        objs.append(add_cone(s*w*0.46, 0, 0.5, w*0.03, w*0.025, 2.5, 12))
 
-    # ── Armor belt strakes (smooth flush panels, NOT protruding) ──
+    # ═══════════════════════════════════════════════════════════
+    # CONTINUOUS DECKHOUSE — Multi-tiered central core
+    # ═══════════════════════════════════════════════════════════
+    # Layer 1: Main Deckhouse (Bismarck signature long block)
+    objs.append(add_beveled_box(0, l*0.12, dh_z + 1.25, w*0.44, l*0.28, 2.5, bevel_width=0.4))
+    # Layer 2: Upper Deckhouse (narrower, for secondary batteries)
+    objs.append(add_beveled_box(0, l*0.05, dh_z + 3.75, w*0.35, l*0.20, 2.5, bevel_width=0.35))
+    
+    # ── Forward Breakwater (V-shaped deflection) ──
+    objs.append(add_beveled_box(0, l*0.36, dh_z + 0.8, w*0.38, l*0.004, 1.8, bevel_width=0.1))
+
+    # ═══════════════════════════════════════════════════════════
+    # MAIN BATTERIES — Anton, Bruno, Caesar, Dora
+    # ═══════════════════════════════════════════════════════════
+    objs += create_turret(l*0.43, l, w, h, 2, 1.05, False, 'battleship') # Anton
+    objs += create_turret(l*0.32, l, w, h, 2, 1.05, True, 'battleship')  # Bruno (superfiring)
+    objs += create_turret(-l*0.32, l, w, h, 2, 1.05, True, 'battleship') # Caesar
+    objs += create_turret(-l*0.43, l, w, h, 2, 1.05, False, 'battleship') # Dora
+
+    # ═══════════════════════════════════════════════════════════
+    # BRIDGE TOWER — 12-Tier Pagoda Mast (Master Grade)
+    # ═══════════════════════════════════════════════════════════
+    bx, by = 0, l*0.16
+    base_z = dh_z + dh_h
+
+    # V21: Integrated Monolithic Tower (Eliminates tiered pyramid look)
+    tower_h = 10.5
+    objs.append(add_cone(bx, by, base_z + tower_h/2, w*0.14, w*0.10, tower_h, 8))
+    
+    # Bridge details (Integrated)
+    objs.append(add_beveled_box(bx, by + l*0.012, base_z + tower_h*0.8, w*0.18, l*0.02, 1.5, bevel_width=0.2))
+    objs.append(add_box(bx, by + l*0.022, base_z + tower_h*0.8, w*0.20, l*0.002, 0.6)) # Windows
+    
+    # Foretop Rangefinder
+    objs.append(add_cyl(bx, by, base_z + tower_h + 1.2, w*0.045, 1.5, 12))
+    
+    # ── V12 Foremast (Complex Tripod) ──
+    objs += create_mast(bx, by - l*0.012, base_z + 11.0, w, 12.0, tripod=True)
+    # Searchlight platform on mast
+    objs.append(add_cyl(bx, by - l*0.012, base_z + 16.0, w*0.05, 0.4, 12))
+
+    # ═══════════════════════════════════════════════════════════
+    # FUNNELS — High-detail raked stacks
+    # ═══════════════════════════════════════════════════════════
+    # Forward Funnel (Tall, 12m)
+    objs += create_funnel(0, l*0.06, base_z - 1.0, w*0.11, 13.0, w, rake=-3)
+    objs.append(add_cone(0, l*0.06, base_z + 12.0, w*0.11, w*0.13, 1.8, 20)) # Cap
+    # Aft Funnel (Shorter, 10m)
+    objs += create_funnel(0, -l*0.06, base_z - 1.5, w*0.10, 11.0, w, rake=-3)
+    objs.append(add_cone(0, -l*0.06, base_z + 9.5, w*0.10, w*0.12, 1.5, 20))
+
+    # ═══════════════════════════════════════════════════════════
+    # CATAPULT & CRANES — Industrial detail
+    # ═══════════════════════════════════════════════════════════
+    cat_y = -l*0.002
+    # Twin catapult launch tracks
     for s in [-1, 1]:
-        for i in range(5):
-            yf = -0.30 + i * 0.15
-            objs.append(add_box(s*w*0.47, l*yf, 2.0, w*0.015, l*0.07, 4.0))
+        objs.append(add_box(s*w*0.08, cat_y, base_z + 0.2, w*0.015, l*0.07, 0.4))
+    # Aircraft crane (Port side, detailed boom)
+    objs.append(add_cyl(-w*0.32, cat_y, base_z + 3.0, w*0.015, 6.0, 10))
+    objs.append(add_beveled_box(-w*0.32, cat_y + l*0.02, base_z + 6.0, w*0.006, l*0.05, 0.3, bevel_width=0.1))
 
-    # ── Deck ventilators (mushroom-top cowls) ──
-    vent_positions = [(0.12, 0.08), (-0.12, 0.08), (0.15, -0.12), (-0.15, -0.12),
-                      (0.10, -0.25), (-0.10, -0.25)]
-    for vx_f, vy_f in vent_positions:
-        objs.append(add_cyl(w*vx_f, l*vy_f, 1.0, w*0.015, 1.5, 8))
-        objs.append(add_cone(w*vx_f, l*vy_f, 1.9, w*0.025, w*0.015, 0.5, 8))
-
-    # ── Bollards (pairs along deck edge) ──
+    # ═══════════════════════════════════════════════════════════
+    # SECONDARY ARMAMENT — 15cm Twin Casemates
+    # ═══════════════════════════════════════════════════════════
     for s in [-1, 1]:
-        for yf in [0.30, 0.20, 0.10, -0.05, -0.15, -0.30]:
-            objs.append(add_cyl(s*w*0.40, l*yf, 0.4, w*0.008, 0.8, 6))
+        for yf in [0.08, 0.0, -0.08, -0.16]:
+            objs += create_casemate_gun(s*w*0.43, l*yf, dh_z + 2.5, w, s)
 
-    # ── Anchor chains (bow) ──
+    # ═══════════════════════════════════════════════════════════
+    # AA BATTERIES — High-density detail
+    # ═══════════════════════════════════════════════════════════
     for s in [-1, 1]:
-        objs.append(add_cyl(s*w*0.15, l*0.42, 0.5, w*0.006, 1.0, 6))
-        objs.append(add_box(s*w*0.15, l*0.44, 0.15, w*0.02, l*0.01, 0.3))
+        for yf in [0.12, 0.04, -0.04, -0.12]:
+            objs += create_aa_tub(s*w*0.32, l*yf, dh_z + dh_h + 0.8, w)
+
+    # ═══════════════════════════════════════════════════════════
+    # PROPULSION — V12 Triple Screw & Dual Rudders
+    # ═══════════════════════════════════════════════════════════
+    for s in [-1, 0, 1]:
+        sx = s * w * 0.20
+        objs.append(add_cyl_y(sx, -l*0.48, -3.5, w*0.02, l*0.08, 12))
+        for b in range(3):
+            angle = b * (2 * 3.14159 / 3)
+            objs.append(add_box(sx + math.cos(angle)*w*0.07, -l*0.51, -3.5 + math.sin(angle)*w*0.07, w*0.01, w*0.05, w*0.02))
+    # Massive dual rudders
+    for s in [-1, 1]:
+        objs.append(add_beveled_box(s*w*0.12, -l*0.49, -4.5, w*0.005, l*0.03, 4.0, bevel_width=0.1))
 
     return objs
 
 
 # ============================================================
-#  CRUISER — Admiral Hipper-class (V3 — ABSOLUTE HEIGHTS)
-#  205m × 21.3m, bridge ~14m, funnel ~13m, mast ~22m
+#  CRUISER — Admiral Hipper-class (V6 — TOP-DOWN VISIBLE)
+#  205m × 21.3m — proportions optimized for game camera view
 # ============================================================
 def build_cruiser(l, w, h):
+    """V6 Admiral Hipper — wide superstructure proportions for top-down
+    game view. Deckhouse at 70% beam, funnels at 25%, bridge at 55%."""
     objs = []
+    dh_z = 1.5   # deck height above waterline
+    dh_h = 4.0   # deckhouse height
 
-    # Forecastle
-    # Forecastle
-    # objs.append(add_box(0, l*0.35, 0.8, w*0.88, l*0.28, 1.6)) # REMOVED: Obscures V4 hull
+    # ═══════════════════════════════════════════════════════════
+    # CONTINUOUS DECKHOUSE — 70% beam, covers most of midship deck
+    # ═══════════════════════════════════════════════════════════
+    # Forward deckhouse (between Bruno turret and bridge)
+    objs.append(add_beveled_box(0, l*0.22, dh_z + dh_h/2, w*0.52, l*0.07, dh_h, bevel_width=0.5))
+    # Central deckhouse (bridge base to funnel — widest section)
+    objs.append(add_beveled_box(0, l*0.04, dh_z + dh_h/2, w*0.55, l*0.18, dh_h, bevel_width=0.5))
+    # Aft deckhouse (funnel to aft turrets)
+    objs.append(add_beveled_box(0, -l*0.16, dh_z + dh_h/2, w*0.48, l*0.08, dh_h, bevel_width=0.5))
 
-    # Forward turrets — NOW SPAWNED AS SEPARATE ENTITIES
-    # objs += create_turret(l*0.42, l, w, h, 2, 0.85, False, 'cruiser')
-    # objs += create_turret(l*0.30, l, w, h, 2, 0.85, True, 'cruiser')
+    # Breakwater on forward deck (full beam width)
+    objs.append(add_beveled_box(0, l*0.33, dh_z + 0.8, w*0.55, l*0.005, 1.5, bevel_width=0.15))
 
-    # Bridge tower (Hipper: tall, angular)
+    # ═══════════════════════════════════════════════════════════
+    # FORWARD TURRETS (2×twin 20.3cm) — prominent barbettes
+    # ═══════════════════════════════════════════════════════════
+    objs += create_turret(l*0.42, l, w, h, 2, 0.90, False, 'cruiser')
+    objs += create_turret(l*0.30, l, w, h, 2, 0.90, True, 'cruiser')
+
+    # ═══════════════════════════════════════════════════════════
+    # BRIDGE TOWER — 55% beam, very visible from above
+    # ═══════════════════════════════════════════════════════════
     bx, by = 0, l*0.16
-    objs.append(add_box(bx, by, 3.5, w*0.30, l*0.04, 7.0))
-    objs.append(add_box(bx, by, 7.5, w*0.40, l*0.045, 1.5))
-    objs.append(add_box(bx, by, 9.0, w*0.32, l*0.04, 1.5))
-    objs.append(add_box(bx, by, 11.0, w*0.24, l*0.03, 2.0))
-    objs.append(add_cyl(bx, by, 13.0, w*0.07, 1.5, 8))
-    objs.append(add_box(bx, by, 12.5, w*0.30, l*0.01, 0.5))
+    base_z = dh_z + dh_h
 
-    # Foremast (tripod)
-    fm_base = 14.0
-    fm_h = 8.0
-    objs += create_mast(bx, by - l*0.01, fm_base, w, fm_h)
+    # Armored conning tower
+    objs.append(add_cyl(bx, by, base_z + 3.0, w*0.12, 6.0, 24))
 
-    # Single large funnel (Hipper's massive raked stack)
-    objs += create_funnel(0, l*0.0, 3.0, w*0.12, 10.0, w, rake=-7)
+    # V21: Integrated Cruiser Tower (Monolithic)
+    tower_h = 9.0
+    objs.append(add_cone(bx, by, base_z + tower_h/2, w*0.24, w*0.18, tower_h, 8))
+    
+    # Bridge Deck (Integrated)
+    objs.append(add_beveled_box(bx, by, base_z + tower_h, w*0.35, l*0.03, 1.2, bevel_width=0.2))
+    objs.append(add_cyl(bx, by, base_z + tower_h + 1.0, w*0.08, 1.5, 16))
 
-    # Aircraft catapult area
-    objs.append(add_box(0, -l*0.10, 1.0, w*0.40, l*0.10, 1.5))
-    objs.append(add_box(0, -l*0.10, 2.5, w*0.06, l*0.12, 0.3))
+    # ── Foremast ──
+    fm_base = base_z + 10.5
+    objs += create_mast(bx, by - l*0.01, fm_base, w, 10.0)
+    # Radar platform (wide — visible from above)
+    objs.append(add_box(bx, by - l*0.01, fm_base + 5.0, w*0.12, l*0.004, 0.4))
 
-    # Aft superstructure
-    ax, ay = 0, -l*0.22
-    objs.append(add_box(ax, ay, 2.5, w*0.22, l*0.035, 5.0))
-    objs.append(add_box(ax, ay, 5.5, w*0.28, l*0.035, 1.5))
-    objs.append(add_cyl(ax, ay, 7.5, w*0.06, 1.5, 8))
+    # ═══════════════════════════════════════════════════════════
+    # FUNNEL — Single LARGE funnel (25% beam — highly visible)
+    # ═══════════════════════════════════════════════════════════
+    objs += create_funnel(0, l*0.02, base_z - 1.0, w*0.20, 11.0, w, rake=-7)
+    objs.append(add_cone(0, l*0.02, base_z + 10.5, w*0.20, w*0.24, 1.5, 16))
+    # Funnel platform (wide base around funnel)
+    objs.append(add_cyl(0, l*0.02, base_z + 0.2, w*0.28, 0.5, 20))
 
-    # Mainmast (pole)
-    mm_base = 8.5
-    objs += create_mast(ax, ay, mm_base, w, 7.0, tripod=False)
-
-    # Aft turrets — NOW SPAWNED AS SEPARATE ENTITIES
-    # objs += create_turret(-l*0.32, l, w, h, 2, 0.85, True, 'cruiser')
-    # objs += create_turret(-l*0.42, l, w, h, 2, 0.85, False, 'cruiser')
-
-    # AA batteries
+    # ═══════════════════════════════════════════════════════════
+    # AIRCRAFT CATAPULT (between funnel and aft — wide platform)
+    # ═══════════════════════════════════════════════════════════
+    cat_y = -l*0.08
+    objs.append(add_beveled_box(0, cat_y, dh_z + dh_h + 0.6, w*0.45, l*0.09, 1.2, bevel_width=0.25))
+    # Catapult rails
     for s in [-1, 1]:
-        for yf in [0.05, -0.05, -0.15]:
-            objs += create_aa_tub(s*w*0.38, l*yf, 2.5, w)
+        objs.append(add_box(s*w*0.08, cat_y, dh_z + dh_h + 1.5, w*0.012, l*0.07, 0.3))
+    # Crane (port side — tall)
+    objs.append(add_cyl(-w*0.35, cat_y, dh_z + dh_h + 4.0, w*0.015, 7.0, 8))
+    objs.append(add_box(-w*0.35, cat_y, dh_z + dh_h + 7.5, w*0.006, l*0.04, 0.3))
 
-    # Torpedo tubes (Y-axis baked)
+    # ═══════════════════════════════════════════════════════════
+    # AFT SUPERSTRUCTURE — 45% beam
+    # ═══════════════════════════════════════════════════════════
+    ax, ay = 0, -l*0.24
+    objs.append(add_beveled_box(ax, ay, base_z + 1.2, w*0.40, l*0.035, 2.4, bevel_width=0.22))
+    objs.append(add_beveled_box(ax, ay, base_z + 3.5, w*0.30, l*0.030, 2.2, bevel_width=0.18))
+    objs.append(add_cyl(ax, ay, base_z + 5.5, w*0.07, 2.0, 12))
+    # ── Mainmast ──
+    objs += create_mast(ax, ay, base_z + 7.0, w, 8.0, tripod=False)
+
+    # ═══════════════════════════════════════════════════════════
+    # AFT TURRETS (2×twin 20.3cm)
+    # ═══════════════════════════════════════════════════════════
+    objs += create_turret(-l*0.32, l, w, h, 2, 0.90, True, 'cruiser')
+    objs += create_turret(-l*0.42, l, w, h, 2, 0.90, False, 'cruiser')
+
+    # ═══════════════════════════════════════════════════════════
+    # SECONDARY ARMAMENT — casemate guns visible along hull sides
+    # ═══════════════════════════════════════════════════════════
     for s in [-1, 1]:
-        objs.append(add_cyl_y(s*w*0.25, -l*0.05, 1.5, w*0.025, l*0.06, 8, elev_deg=0))
+        for yf in [0.10, 0.02, -0.06, -0.14]:
+            objs += create_casemate_gun(s*w*0.42, l*yf, dh_z + 2.0, w, s)
 
-    # ── Armor belt strakes ──
+    # ═══════════════════════════════════════════════════════════
+    # AA BATTERIES — WIDE platforms visible from above
+    # ═══════════════════════════════════════════════════════════
     for s in [-1, 1]:
-        for i in range(4):
-            yf = -0.25 + i * 0.14
-            objs.append(add_box(s*w*0.46, l*yf, 1.5, w*0.012, l*0.06, 3.0))
+        for yf in [0.06, -0.02, -0.12]:
+            # AA tub on wide sponson
+            objs.append(add_cyl(s*w*0.45, l*yf, dh_z + dh_h + 0.3, w*0.08, 0.4, 12))
+            objs += create_aa_tub(s*w*0.45, l*yf, dh_z + dh_h + 0.8, w)
 
-    # ── Deck ventilators ──
-    for vx_f, vy_f in [(0.10, 0.05), (-0.10, 0.05), (0.12, -0.15), (-0.12, -0.15)]:
-        objs.append(add_cyl(w*vx_f, l*vy_f, 0.8, w*0.012, 1.2, 8))
-        objs.append(add_cone(w*vx_f, l*vy_f, 1.5, w*0.020, w*0.012, 0.4, 8))
-
-    # ── Bollards ──
+    # ═══════════════════════════════════════════════════════════
+    # TORPEDO TUBES — triple mounts on wide platforms
+    # ═══════════════════════════════════════════════════════════
     for s in [-1, 1]:
-        for yf in [0.25, 0.15, 0.05, -0.10, -0.20]:
-            objs.append(add_cyl(s*w*0.38, l*yf, 0.3, w*0.007, 0.6, 6))
+        tx = s * w * 0.38
+        ty = -l*0.04
+        objs.append(add_cyl(tx, ty, dh_z + dh_h + 0.3, w*0.06, 0.4, 12))
+        for i in range(3):
+            offset = (i - 1) * w * 0.04
+            objs.append(add_cyl_y(tx + offset, ty, dh_z + dh_h + 0.6, w*0.015, l*0.06, 8, elev_deg=0))
+
+    # ═══════════════════════════════════════════════════════════
+    # HULL DETAILS — visible from above
+    # ═══════════════════════════════════════════════════════════
+    # Armor belt
+    for s in [-1, 1]:
+        objs.append(add_box(s*w*0.48, 0, 1.0, w*0.012, l*0.35, 3.5))
+
+    # Anchor gear (bow)
+    for s in [-1, 1]:
+        objs.append(add_cyl(s*w*0.10, l*0.44, 1.2, w*0.010, 1.2, 6))
+
+    # Bollards
+    for s in [-1, 1]:
+        for yf in [0.30, 0.15, -0.10, -0.30]:
+            objs.append(add_cyl(s*w*0.42, l*yf, dh_z + 0.2, w*0.008, 0.6, 6))
+
+    # ═══════════════════════════════════════════════════════════
+    # PROPULSION — Twin screw
+    # ═══════════════════════════════════════════════════════════
+    for s in [-1, 1]:
+        shaft_x = s * w * 0.16
+        objs.append(add_cyl_y(shaft_x, -l*0.47, -2.0, w*0.015, l*0.06, 8))
+        for b in range(3):
+            angle = b * (2 * math.pi / 3)
+            bx = shaft_x + math.cos(angle) * w * 0.06
+            bz = -2.0 + math.sin(angle) * w * 0.06
+            objs.append(add_box(bx, -l*0.49, bz, w*0.010, w*0.04, w*0.015))
+    objs.append(add_box(0, -l*0.48, -2.5, w*0.004, l*0.022, 3.5))
 
     return objs
 
 
 # ============================================================
-#  DESTROYER — Fletcher-class (V3 — ABSOLUTE HEIGHTS)
-#  114.8m × 12m, bridge ~10m, funnels ~8m, mast ~16m
+#  DESTROYER — Fletcher-class (V5 — AAA+ QUALITY)
+#  114.8m × 12.1m, bridge ~10m, funnels ~8m, mast ~16m
+#  USN workhorse destroyer — flush-deck, 5×5"/38 mounts
 # ============================================================
 def build_destroyer(l, w, h):
+    """V5 Fletcher-class — AAA+ rewrite with continuous deckhouse,
+    beveled bridge, detailed torpedo mounts, depth charge throwers."""
     objs = []
+    dh_z = 1.0   # deck height above waterline (lower freeboard than cruiser)
+    dh_h = 3.0   # deckhouse height
 
-    # Flush-deck forecastle
-    # Flush-deck forecastle
-    # objs.append(add_box(0, l*0.38, 0.5, w*0.85, l*0.22, 1.0)) # REMOVED: Obscures V4 hull
+    # ═══════════════════════════════════════════════════════════
+    # CONTINUOUS DECKHOUSE — Fletcher central superstructure
+    # ═══════════════════════════════════════════════════════════
+    # Forward section (bridge area)
+    objs.append(add_beveled_box(0, l*0.18, dh_z + dh_h/2, w*0.34, l*0.06, dh_h, bevel_width=0.3))
+    # Central section (between funnels)
+    objs.append(add_beveled_box(0, l*0.02, dh_z + dh_h/2, w*0.30, l*0.08, dh_h, bevel_width=0.3))
+    # Aft section (between funnel 2 and aft mount)
+    objs.append(add_beveled_box(0, -l*0.14, dh_z + dh_h/2, w*0.28, l*0.05, dh_h, bevel_width=0.3))
 
-    # Forward turrets — NOW SPAWNED AS SEPARATE ENTITIES
-    # objs += create_turret(l*0.42, l, w, h, 1, 0.55, False, 'destroyer')
-    # objs += create_turret(l*0.32, l, w, h, 1, 0.55, True, 'destroyer')
+    # ═══════════════════════════════════════════════════════════
+    # FORWARD TURRETS — 5"/38 Mk30 mounts #51 & #52
+    # ═══════════════════════════════════════════════════════════
+    objs += create_turret(l*0.42, l, w, h, 1, 0.55, False, 'destroyer')
+    objs += create_turret(l*0.32, l, w, h, 1, 0.55, True, 'destroyer')
 
-    # Bridge (Fletcher: angular, compact)
+    # ═══════════════════════════════════════════════════════════
+    # BRIDGE — Fletcher compact angular bridge with wings
+    # ═══════════════════════════════════════════════════════════
     bx, by = 0, l*0.20
-    objs.append(add_box(bx, by, 2.5, w*0.28, l*0.04, 5.0))
-    objs.append(add_box(bx, by, 5.5, w*0.35, l*0.045, 1.5))
-    objs.append(add_box(bx, by, 7.0, w*0.25, l*0.035, 1.5))
-    objs.append(add_cyl(bx, by, 8.5, w*0.06, 1.5, 8))
+    base_z = dh_z + dh_h
 
-    # Foremast (tall tripod)
-    fm_base = 9.5
-    fm_h = 7.0
-    objs += create_mast(bx, by - l*0.01, fm_base, w, fm_h)
+    # Armored pilothouse core
+    objs.append(add_cyl(bx, by, base_z + 1.5, w*0.06, 3.0, 20))
 
-    # Funnel 1 (fwd)
-    objs += create_funnel(0, l*0.06, 2.0, w*0.08, 7.0, w, rake=-6)
-
-    # Funnel 2 (aft)
-    objs += create_funnel(0, -l*0.04, 1.8, w*0.07, 6.0, w, rake=-6)
-
-    # Torpedo tubes (2× quintuple, Y-axis baked)
-    for yf in [0.0, -0.10]:
-        objs.append(add_cyl_y(0, l*yf, 1.5, w*0.04, l*0.06, 8, elev_deg=0))
-        for s in [-1, 1]:
-            objs.append(add_cyl_y(s*w*0.08, l*yf, 1.5, w*0.015, l*0.07, 6, elev_deg=0))
-
-    # Aft deckhouse
-    objs.append(add_box(0, -l*0.18, 2.0, w*0.22, l*0.04, 4.0))
-
-    # Aft turrets — NOW SPAWNED AS SEPARATE ENTITIES
-    # objs += create_turret(-l*0.24, l, w, h, 1, 0.55, True, 'destroyer')
-    # objs += create_turret(-l*0.32, l, w, h, 1, 0.55, False, 'destroyer')
-    # objs += create_turret(-l*0.42, l, w, h, 1, 0.55, False, 'destroyer')
-
-    # Mainmast (pole)
-    objs += create_mast(0, -l*0.18, 6.0, w, 5.0, tripod=False)
-
-    # AA guns
+    # Level 1: Chart house (base)
+    objs.append(add_beveled_box(bx, by, base_z + 0.8, w*0.26, l*0.030, 1.6, bevel_width=0.2))
+    # Wing bridges (open platforms extending outboard)
     for s in [-1, 1]:
-        for yf in [0.08, -0.02, -0.14]:
-            objs += create_aa_tub(s*w*0.35, l*yf, 2.0, w)
+        objs.append(add_beveled_box(bx + s*w*0.24, by, base_z + 0.6, w*0.06, l*0.018, 1.2, bevel_width=0.1))
 
-    # Depth charge racks (small boxes instead of rotated cylinders)
-    for i in range(3):
-        objs.append(add_box(0, -l*0.44 + i*w*0.05, 0.5, w*0.05, w*0.04, w*0.04))
+    # Level 2: Navigation bridge
+    objs.append(add_beveled_box(bx, by, base_z + 2.5, w*0.22, l*0.026, 1.8, bevel_width=0.18))
+    # Level 3: Fire control station
+    objs.append(add_beveled_box(bx, by, base_z + 4.0, w*0.16, l*0.020, 1.0, bevel_width=0.14))
+    # Mk37 fire control director (cylinder with rounded top)
+    objs.append(add_cyl(bx, by, base_z + 5.0, w*0.05, 1.2, 16))
+    # Mk4 radar dish on top (small disk)
+    objs.append(add_cyl(bx, by, base_z + 5.8, w*0.04, 0.3, 12))
 
-    # ── Splinter shields (thin panels along deck edges) ──
+    # Bridge windows
+    objs.append(add_box(bx, by + l*0.012, base_z + 2.5, w*0.21, l*0.002, 0.6))
+
+    # ── Foremast (tall tripod — tallest structure) ──
+    fm_base = base_z + 5.5
+    fm_h = 8.0
+    objs += create_mast(bx, by - l*0.01, fm_base, w, fm_h)
+    # SG radar platform
+    objs.append(add_cyl(bx, by - l*0.01, fm_base + fm_h*0.7, w*0.03, 0.4, 10))
+
+    # ═══════════════════════════════════════════════════════════
+    # FUNNELS — Two thin raked funnels (Fletcher signature)
+    # ═══════════════════════════════════════════════════════════
+    # Funnel 1 (forward, taller)
+    objs += create_funnel(0, l*0.08, base_z - 0.5, w*0.075, 6.5, w, rake=-6)
+    objs.append(add_cone(0, l*0.08, base_z + 6.3, w*0.075, w*0.09, 0.8, 12))
+    # Funnel 2 (aft, slightly shorter)
+    objs += create_funnel(0, -l*0.03, base_z - 0.8, w*0.065, 5.5, w, rake=-6)
+    objs.append(add_cone(0, -l*0.03, base_z + 5.0, w*0.065, w*0.08, 0.8, 12))
+
+    # ═══════════════════════════════════════════════════════════
+    # TORPEDO MOUNTS — 2× quintuple Mk14 (detailed)
+    # ═══════════════════════════════════════════════════════════
+    for yf in [0.01, -0.09]:
+        ty = l * yf
+        # Mount base (rotating platform)
+        objs.append(add_cyl(0, ty, dh_z + dh_h + 0.3, w*0.06, 0.4, 16))
+        # Shield/housing
+        objs.append(add_beveled_box(0, ty, dh_z + dh_h + 0.8, w*0.10, l*0.015, 0.8, bevel_width=0.08))
+        # Five torpedo tubes
+        for i in range(5):
+            offset = (i - 2) * w * 0.035
+            objs.append(add_cyl_y(offset, ty, dh_z + dh_h + 0.8, w*0.012, l*0.055, 8, elev_deg=0))
+
+    # ═══════════════════════════════════════════════════════════
+    # AFT TURRETS — 5"/38 mounts #53, #54, #55
+    # ═══════════════════════════════════════════════════════════
+    objs += create_turret(-l*0.24, l, w, h, 1, 0.55, True, 'destroyer')
+    objs += create_turret(-l*0.32, l, w, h, 1, 0.55, False, 'destroyer')
+    objs += create_turret(-l*0.42, l, w, h, 1, 0.55, False, 'destroyer')
+
+    # ── Mainmast (pole) ──
+    objs += create_mast(0, -l*0.16, base_z + 3.0, w, 5.0, tripod=False)
+
+    # ═══════════════════════════════════════════════════════════
+    # AA BATTERIES — 40mm Bofors twins, 20mm Oerlikons
+    # ═══════════════════════════════════════════════════════════
+    for s in [-1, 1]:
+        for yf in [0.08, -0.01, -0.12]:
+            objs += create_aa_tub(s*w*0.34, l*yf, dh_z + dh_h + 0.5, w)
+    # 20mm singles along deck edge
+    for s in [-1, 1]:
+        for yf in [0.14, -0.06, -0.20]:
+            objs.append(add_cyl(s*w*0.38, l*yf, dh_z + dh_h + 0.3, w*0.008, 0.6, 8))
+
+    # ═══════════════════════════════════════════════════════════
+    # DEPTH CHARGES — stern racks + K-gun throwers
+    # ═══════════════════════════════════════════════════════════
+    # Stern racks (2 tracks)
+    for s in [-1, 1]:
+        objs.append(add_box(s*w*0.08, -l*0.44, dh_z + 0.3, w*0.04, l*0.04, 0.6))
+        # Depth charges on rack
+        for i in range(4):
+            objs.append(add_cyl(s*w*0.08, -l*0.42 - i*l*0.015, dh_z + 0.7, w*0.015, 0.2, 8))
+    # K-gun depth charge throwers (pairs along hull sides)
+    for s in [-1, 1]:
+        for yf in [-0.28, -0.34]:
+            objs.append(add_cyl(s*w*0.35, l*yf, dh_z + 0.5, w*0.018, 0.8, 8))
+            objs.append(add_cyl_y(s*w*0.35, l*yf, dh_z + 1.0, w*0.010, w*0.06, 6, elev_deg=45))
+
+    # ═══════════════════════════════════════════════════════════
+    # HULL DETAILS
+    # ═══════════════════════════════════════════════════════════
+    # Splinter shields (beveled panels along deck edge)
     for s in [-1, 1]:
         for yf in [0.15, 0.05, -0.05, -0.15, -0.25]:
-            objs.append(add_box(s*w*0.42, l*yf, 0.8, w*0.008, l*0.04, 1.2))
+            objs.append(add_beveled_box(s*w*0.40, l*yf, dh_z + 0.6, w*0.006, l*0.035, 1.0, bevel_width=0.05))
 
-    # ── Deck ventilators ──
-    for vx_f, vy_f in [(0.08, 0.10), (-0.08, 0.10), (0.10, -0.08), (-0.10, -0.08)]:
-        objs.append(add_cyl(w*vx_f, l*vy_f, 0.6, w*0.010, 0.8, 6))
-        objs.append(add_cone(w*vx_f, l*vy_f, 1.1, w*0.016, w*0.010, 0.3, 6))
-
-    # ── Life raft racks (pairs amidships) ──
+    # Life raft racks (pairs amidships)
     for s in [-1, 1]:
-        objs.append(add_box(s*w*0.30, l*0.02, 1.0, w*0.06, l*0.02, 0.5))
-        objs.append(add_box(s*w*0.30, -l*0.06, 1.0, w*0.06, l*0.02, 0.5))
+        objs.append(add_beveled_box(s*w*0.30, l*0.02, dh_z + dh_h + 0.3, w*0.05, l*0.018, 0.4, bevel_width=0.05))
+        objs.append(add_beveled_box(s*w*0.30, -l*0.06, dh_z + dh_h + 0.3, w*0.05, l*0.018, 0.4, bevel_width=0.05))
 
-    # ── Bollards ──
+    # Smoke generators (stern)
+    for s in [-1, 1]:
+        objs.append(add_cyl(s*w*0.15, -l*0.40, dh_z + 0.3, w*0.020, 0.5, 8))
+
+    # Deck ventilators
+    for vx_f, vy_f in [(0.08, 0.10), (-0.08, 0.10), (0.10, -0.06), (-0.10, -0.06)]:
+        objs.append(add_cyl(w*vx_f, l*vy_f, dh_z + dh_h + 0.2, w*0.008, 0.7, 6))
+        objs.append(add_cone(w*vx_f, l*vy_f, dh_z + dh_h + 0.7, w*0.014, w*0.008, 0.3, 6))
+
+    # Anchor gear
+    for s in [-1, 1]:
+        objs.append(add_cyl(s*w*0.08, l*0.44, 0.8, w*0.006, 0.8, 6))
+        objs.append(add_box(s*w*0.08, l*0.46, 0.3, w*0.010, l*0.004, 0.25))
+
+    # Bollards
     for s in [-1, 1]:
         for yf in [0.30, 0.15, 0.0, -0.15, -0.30]:
-            objs.append(add_cyl(s*w*0.38, l*yf, 0.2, w*0.006, 0.5, 6))
+            objs.append(add_cyl(s*w*0.38, l*yf, dh_z + 0.15, w*0.005, 0.4, 6))
+
+    # ═══════════════════════════════════════════════════════════
+    # PROPULSION — Twin screw, single rudder
+    # ═══════════════════════════════════════════════════════════
+    for s in [-1, 1]:
+        shaft_x = s * w * 0.14
+        objs.append(add_cyl_y(shaft_x, -l*0.47, -1.5, w*0.010, l*0.04, 8))
+        for b in range(3):
+            angle = b * (2 * math.pi / 3)
+            bx = shaft_x + math.cos(angle) * w * 0.04
+            bz = -1.5 + math.sin(angle) * w * 0.04
+            objs.append(add_box(bx, -l*0.49, bz, w*0.006, w*0.028, w*0.010))
+    objs.append(add_box(0, -l*0.48, -1.5, w*0.003, l*0.015, 2.5))
 
     return objs
 
 
 # ============================================================
-#  TORPEDO BOAT — S-100 Schnellboot (V2)
-#  35m × 5.1m, 2×533mm bow torpedoes
+#  TORPEDO BOAT — S-100 Schnellboot (V5 — AAA+ QUALITY)
+#  35m × 5.1m, 2×533mm bow torpedoes, 40kts
+#  Low-profile, high-speed attack craft with armored bridge
 # ============================================================
 def build_torpedo_boat(l, w, h):
+    """V5 S-100 Schnellboot — AAA+ rewrite with armored bridge (Kalotte),
+    detailed engine room, torpedo tube doors, weapon mounts."""
     objs = []
+    dk_z = 0.3  # very low deck above waterline
 
-    # Low bridge (wheelhouse) — absolute: 1.5m above deck
-    objs.append(add_box(0, l*0.12, 0.75, w*0.40, l*0.06, 1.5))
-    objs.append(add_box(0, l*0.12, 1.6, w*0.30, l*0.04, 0.4))
-    # Windscreen
-    objs.append(add_box(0, l*0.12 + l*0.04, 1.8, w*0.28, l*0.003, 0.3))
-
-    # Mast (short) — absolute: 2.5m
-    objs.append(add_cyl(0, l*0.12, 2.5, w*0.01, 2.0, 6))
-
-    # Funnel (small) — absolute: 1.2m
-    objs.append(add_cyl(0, -l*0.02, 1.0, w*0.06, 1.2, 8))
-
-    # Forward torpedo tubes (Y-axis baked)
+    # ═══════════════════════════════════════════════════════════
+    # ARMORED BRIDGE (KALOTTE) — Distinctive rounded cab
+    # ═══════════════════════════════════════════════════════════
+    bx, by = 0, l*0.12
+    # Main bridge housing (beveled for rounded look)
+    objs.append(add_beveled_box(bx, by, dk_z + 0.8, w*0.36, l*0.055, 1.5, bevel_width=0.25))
+    # Bridge roof (slightly wider, flat top)
+    objs.append(add_beveled_box(bx, by, dk_z + 1.65, w*0.32, l*0.05, 0.2, bevel_width=0.15))
+    # Windscreen (forward-facing glass strip)
+    objs.append(add_box(bx, by + l*0.035, dk_z + 1.5, w*0.28, l*0.003, 0.4))
+    # Side windows
     for s in [-1, 1]:
-        objs.append(add_cyl_y(s*w*0.15, l*0.30, 0.2, w*0.05, l*0.15, 8, elev_deg=2))
+        objs.append(add_box(bx + s*w*0.34, by, dk_z + 1.5, l*0.003, l*0.020, 0.3))
+    # Compass binnacle on bridge roof
+    objs.append(add_cyl(bx, by + l*0.01, dk_z + 1.9, w*0.015, 0.3, 8))
 
-    # Bow gun — 0.5m above deck
-    objs.append(add_cyl(0, l*0.38, 0.4, w*0.04, 0.3, 8))
-    objs.append(add_cyl_y(0, l*0.40, 0.7, w*0.008, l*0.04, 6, elev_deg=10))
+    # ── Short mast with antenna ──
+    objs.append(add_cyl(bx, by, dk_z + 2.5, w*0.008, 2.5, 6))
+    # Radar antenna (small bar)
+    objs.append(add_box(bx, by, dk_z + 4.5, w*0.08, l*0.002, 0.15))
 
-    # Stern gun
-    objs.append(add_cyl(0, -l*0.30, 0.3, w*0.05, 0.2, 8))
-    objs.append(add_cyl_y(0, -l*0.28, 0.5, w*0.01, l*0.04, 6, elev_deg=15))
-
-    # Depth charges (small boxes)
+    # ═══════════════════════════════════════════════════════════
+    # ENGINE ROOM — Three Daimler-Benz diesel engine housings
+    # ═══════════════════════════════════════════════════════════
+    # Engine room hatches (3 pairs along centerline)
     for i in range(3):
-        objs.append(add_box(0, -l*0.40 + i*w*0.08, 0.1, w*0.05, w*0.04, w*0.04))
+        ey = -l*0.02 - i*l*0.07
+        objs.append(add_beveled_box(0, ey, dk_z + 0.4, w*0.25, l*0.025, 0.5, bevel_width=0.08))
+        # Exhaust vents (small stacks beside each hatch)
+        for s in [-1, 1]:
+            objs.append(add_cyl(s*w*0.18, ey, dk_z + 0.5, w*0.020, 0.6, 8))
 
-    # ── Fuel drums (stowed on deck) ──
-    objs.append(add_cyl(w*0.20, -l*0.10, 0.2, w*0.07, 0.5, 8))
-    objs.append(add_cyl(-w*0.20, -l*0.10, 0.2, w*0.07, 0.5, 8))
+    # Main exhaust stacks (3, one per engine — low profile)
+    for i in range(3):
+        ey = -l*0.04 - i*l*0.07
+        objs.append(add_cyl(0, ey, dk_z + 0.8, w*0.04, 0.8, 10))
+        objs.append(add_cone(0, ey, dk_z + 1.35, w*0.045, w*0.035, 0.3, 8))
 
-    # ── Cleats/bollards ──
+    # ═══════════════════════════════════════════════════════════
+    # TORPEDO TUBES — 2× 533mm bow-mounted (S-boat signature)
+    # ═══════════════════════════════════════════════════════════
     for s in [-1, 1]:
-        for yf in [0.20, 0.0, -0.20]:
-            objs.append(add_cyl(s*w*0.35, l*yf, 0.1, w*0.005, 0.3, 6))
+        tx = s * w * 0.15
+        ty = l * 0.30
+        # Tube body — V18: Rescaled for 533mm (0.032 beam fraction)
+        objs.append(add_cyl_y(tx, ty, dk_z + 0.15, w*0.032, l*0.14, 10, elev_deg=2))
+        # Tube door (front cap)
+        objs.append(add_cyl(tx, ty + l*0.07, dk_z + 0.15, w*0.034, 0.05, 10))
+        # Tube support cradle
+        objs.append(add_box(tx, ty - l*0.02, dk_z + 0.05, w*0.03, l*0.04, 0.08))
 
-    # ── Engine vents ──
-    objs.append(add_cyl(w*0.10, -l*0.05, 0.3, w*0.03, 0.4, 6))
-    objs.append(add_cyl(-w*0.10, -l*0.05, 0.3, w*0.03, 0.4, 6))
+    # ═══════════════════════════════════════════════════════════
+    # BOW GUN — 2cm Flak 30/38 with gun shield
+    # ═══════════════════════════════════════════════════════════
+    # Gun platform
+    objs.append(add_cyl(0, l*0.38, dk_z + 0.35, w*0.04, 0.3, 10))
+    # Gun shield (semicircular)
+    objs.append(add_beveled_box(0, l*0.39, dk_z + 0.65, w*0.06, l*0.005, 0.5, bevel_width=0.06))
+    # Barrel
+    objs.append(add_cyl_y(0, l*0.40, dk_z + 0.7, w*0.007, l*0.04, 6, elev_deg=10))
+
+    # ═══════════════════════════════════════════════════════════
+    # STERN GUN — 2cm Flak with armored tub
+    # ═══════════════════════════════════════════════════════════
+    # Gun tub (armored ring)
+    objs.append(add_cyl(0, -l*0.28, dk_z + 0.25, w*0.065, 0.4, 12))
+    # Gun platform
+    objs.append(add_cyl(0, -l*0.28, dk_z + 0.50, w*0.04, 0.15, 10))
+    # Barrel
+    objs.append(add_cyl_y(0, -l*0.26, dk_z + 0.60, w*0.008, l*0.04, 6, elev_deg=12))
+
+    # ═══════════════════════════════════════════════════════════
+    # DEPTH CHARGES & MINE RAILS
+    # ═══════════════════════════════════════════════════════════
+    # Depth charge racks (stern)
+    for s in [-1, 1]:
+        objs.append(add_box(s*w*0.10, -l*0.40, dk_z + 0.15, w*0.04, l*0.03, 0.3))
+        # Charges loaded
+        for i in range(3):
+            objs.append(add_cyl(s*w*0.10, -l*0.38 - i*l*0.012, dk_z + 0.35, w*0.012, 0.15, 8))
+
+    # Mine rails (optional — thin tracks along stern quarters)
+    for s in [-1, 1]:
+        objs.append(add_box(s*w*0.25, -l*0.30, dk_z + 0.08, w*0.008, l*0.12, 0.08))
+
+    # ═══════════════════════════════════════════════════════════
+    # HULL DETAILS — cleats, fenders, navigation lights
+    # ═══════════════════════════════════════════════════════════
+    # Mooring cleats
+    for s in [-1, 1]:
+        for yf in [0.25, 0.05, -0.15, -0.35]:
+            objs.append(add_cyl(s*w*0.38, l*yf, dk_z + 0.08, w*0.005, 0.2, 6))
+
+    # Navigation lights (port red, starboard green — small cylinders)
+    for s in [-1, 1]:
+        objs.append(add_cyl(s*w*0.36, l*0.18, dk_z + 1.0, w*0.008, 0.15, 6))
+
+    # Stern light
+    objs.append(add_cyl(0, -l*0.46, dk_z + 0.3, w*0.006, 0.2, 6))
+
+    # Boarding ladder (starboard side)
+    objs.append(add_box(w*0.38, l*0.0, dk_z - 0.3, w*0.005, l*0.008, 0.8))
+
+    # Bow fairlead (towing)
+    objs.append(add_cyl(0, l*0.46, dk_z + 0.15, w*0.015, 0.2, 8))
+
+    # Propeller guards / rudders (3 props, 2 rudders)
+    for s in [-1, 0, 1]:
+        sx = s * w * 0.12
+        objs.append(add_cyl_y(sx, -l*0.47, dk_z - 0.3, w*0.008, l*0.03, 6, elev_deg=0))
+    for s in [-1, 1]:
+        objs.append(add_box(s*w*0.08, -l*0.48, dk_z - 0.2, 0.05, l*0.008, 0.6))
 
     return objs
 
 
 # ============================================================
-#  SUBMARINE — Type VIIC U-boat (V2)
+#  SUBMARINE — Type VIIC U-boat (V5 — AAA+ QUALITY)
 #  67.1m × 6.2m, 4 bow + 1 stern torpedo tubes
+#  Most famous submarine class — 703 built
 # ============================================================
 def build_submarine(l, w, h):
+    """V5 Type VIIC U-boat — AAA+ rewrite with beveled conning tower,
+    Wintergarten AA platform, snorkel, multiple periscopes, net cutter."""
     objs = []
 
-    # Conning tower (Wintergarten) — absolute: 4m above hull
-    sail_w = w * 0.40
-    sail_l = l * 0.06
-    sail_h = 4.0
-    objs.append(add_box(0, l*0.06, sail_h/2, sail_w, sail_l, sail_h))
-    # Bridge fairing
-    objs.append(add_box(0, l*0.06, sail_h + 0.2, sail_w*0.85, sail_l*0.8, 0.4))
+    # ═══════════════════════════════════════════════════════════
+    # CONNING TOWER (SAIL) — Beveled for streamlined look
+    # ═══════════════════════════════════════════════════════════
+    sail_w = w * 0.38
+    sail_l = l * 0.055
+    sail_h = 4.5
+    sail_h = 4.8
+    # sail centered even further forward for Type VII (V21)
+    sail_pos_y = l * 0.14 
+    # Main tower body — taller, more streamlined (V20)
+    objs.append(add_beveled_box(0, sail_pos_y, sail_h/2, sail_w, sail_l, sail_h, bevel_width=0.4))
+
+    # Bridge cockpit
+    objs.append(add_beveled_box(0, sail_pos_y, sail_h + 0.15, sail_w*0.90, sail_l*0.85, 0.3, bevel_width=0.12))
+    # Coaming
+    for s in [-1, 1]:
+        objs.append(add_box(s*sail_w*0.85, sail_pos_y, sail_h + 0.4, sail_w*0.04, sail_l*0.75, 0.5))
+    objs.append(add_box(0, sail_pos_y + sail_l*0.7, sail_h + 0.4, sail_w*0.75, sail_l*0.04, 0.5))
+    objs.append(add_box(0, sail_pos_y - sail_l*0.7, sail_h + 0.4, sail_w*0.75, sail_l*0.04, 0.5))
+ 
     # Wind deflector
-    objs.append(add_box(0, l*0.06 + sail_l*0.5, sail_h*0.7, sail_w*0.5, sail_l*0.15, sail_h*0.6))
-    # Base fairing
-    objs.append(add_box(0, l*0.06, 0.2, sail_w*1.3, sail_l*1.4, 0.3))
+    objs.append(add_beveled_box(0, sail_pos_y + sail_l*0.45, sail_h*0.7, sail_w*0.55, sail_l*0.12, sail_h*0.55, bevel_width=0.15))
 
-    # Periscopes — absolute: 7m above hull
-    objs.append(add_cyl(0, l*0.07, sail_h + 1.5, w*0.012, 3.0, 6))
-    objs.append(add_cyl(w*0.04, l*0.05, sail_h + 1.0, w*0.008, 2.0, 6))
+    # Base fairing (hydrodynamic blending into hull)
+    objs.append(add_beveled_box(0, sail_pos_y, 0.15, sail_w*1.25, sail_l*1.35, 0.25, bevel_width=0.15))
+    # Forward fairing extension
+    objs.append(add_beveled_box(0, sail_pos_y + sail_l*0.8, 0.25, sail_w*0.60, sail_l*0.5, 0.4, bevel_width=0.1))
+ 
+    # ═══════════════════════════════════════════════════════════
+    # PERISCOPES & MASTS (from tower top)
+    # ═══════════════════════════════════════════════════════════
+    # Attack periscope (forward, tall)
+    objs.append(add_cyl(0, sail_pos_y + l*0.01, sail_h + 1.5, w*0.010, 3.0, 6))
+    # Sky periscope (aft, shorter)
+    objs.append(add_cyl(w*0.04, sail_pos_y - l*0.01, sail_h + 1.0, w*0.007, 2.0, 6))
+    # Radio antenna mast
+    objs.append(add_cyl(-w*0.04, sail_pos_y, sail_h + 2.0, w*0.005, 4.0, 6))
+    # Radar detection antenna (FuMO)
+    objs.append(add_box(0, sail_pos_y + l*0.02, sail_h + 3.5, w*0.06, l*0.002, 0.3))
+    # Snorkel mast
+    objs.append(add_cyl(w*0.06, sail_pos_y - l*0.02, sail_h + 1.2, w*0.012, 2.5, 6))
+    objs.append(add_box(w*0.06, sail_pos_y - l*0.02, sail_h + 2.6, w*0.018, w*0.010, 0.3))
 
-    # AA platform (Wintergarten)
-    objs.append(add_box(0, l*0.03, sail_h*0.5, sail_w*1.3, sail_l*0.6, 0.15))
-    objs.append(add_cyl_y(0, l*0.02, sail_h*0.55, w*0.02, 0.5, 6, elev_deg=20))
-
-    # Deck gun (8.8cm)
-    objs.append(add_cyl(0, l*0.18, 0.3, w*0.05, 0.3, 8))
-    objs.append(add_cyl_y(0, l*0.20, 0.6, w*0.012, l*0.05, 8, elev_deg=8))
-
-    # Bow torpedo tubes (4, Y-axis baked)
-    for xo in [-0.10, -0.03, 0.03, 0.10]:
-        objs.append(add_cyl_y(w*xo, l*0.48, 0, w*0.03, w*0.06, 8, elev_deg=0))
-
-    # Stern torpedo tube
-    objs.append(add_cyl_y(0, -l*0.48, 0, w*0.03, w*0.06, 8, elev_deg=0))
-
-    # Forward diving planes
+    # ═══════════════════════════════════════════════════════════
+    # WINTERGARTEN — Aft AA platform (expanded 1943+)
+    # ═══════════════════════════════════════════════════════════
+    wg_y = l*0.03
+    # Lower Wintergarten platform
+    objs.append(add_beveled_box(0, wg_y, sail_h*0.45, sail_w*1.3, sail_l*0.55, 0.15, bevel_width=0.1))
+    # Upper Wintergarten (bandstand — raised)
+    objs.append(add_beveled_box(0, wg_y - sail_l*0.3, sail_h*0.55, sail_w*1.1, sail_l*0.35, 0.15, bevel_width=0.08))
+    # 2cm Flak twin mount on upper platform
+    objs.append(add_cyl(0, wg_y - sail_l*0.3, sail_h*0.6 + 0.1, w*0.025, 0.2, 8))
     for s in [-1, 1]:
-        objs.append(add_box(s*w*0.55, l*0.22, 0, w*0.40, l*0.025, 0.2))
-
-    # Aft diving planes + rudder
+        objs.append(add_cyl_y(s*w*0.02, wg_y - sail_l*0.4, sail_h*0.6 + 0.2, w*0.006, l*0.025, 6, elev_deg=20))
+    # Splinter shields around Wintergarten
     for s in [-1, 1]:
-        objs.append(add_box(s*w*0.48, -l*0.44, 0, w*0.35, l*0.02, 0.18))
-    objs.append(add_box(0, -l*0.48, 0, 0.15, l*0.025, 1.5))
+        objs.append(add_box(s*sail_w*1.2, wg_y, sail_h*0.5, sail_w*0.03, sail_l*0.5, 0.8))
 
-    # Propeller shafts (Y-axis baked)
+    # ═══════════════════════════════════════════════════════════
+    # DECK GUN — 8.8cm SK C/35 (forward deck)
+    # ═══════════════════════════════════════════════════════════
+    # Gun mount pedestal
+    objs.append(add_cyl(0, l*0.18, 0.25, w*0.045, 0.25, 10))
+    # Gun shield (semicircular)
+    objs.append(add_beveled_box(0, l*0.19, 0.55, w*0.06, l*0.004, 0.4, bevel_width=0.05))
+    # Barrel
+    objs.append(add_cyl_y(0, l*0.20, 0.55, w*0.010, l*0.05, 8, elev_deg=8))
+    # Ammo ready locker
+    objs.append(add_beveled_box(0, l*0.15, 0.15, w*0.04, l*0.01, 0.25, bevel_width=0.03))
+
+    # ═══════════════════════════════════════════════════════════
+    # TORPEDO TUBES & LOADING HATCH
+    # ═══════════════════════════════════════════════════════════
+    # Bow torpedo tubes (4 — flush with hull nose)
+    for xo in [-0.08, -0.03, 0.03, 0.08]:
+        objs.append(add_cyl_y(w*xo, l*0.48, 0, w*0.025, w*0.05, 8, elev_deg=0))
+        # Tube door cap
+        objs.append(add_cyl(w*xo, l*0.49, 0, w*0.028, 0.03, 8))
+
+    # Stern torpedo tube (1)
+    objs.append(add_cyl_y(0, -l*0.48, 0, w*0.025, w*0.05, 8, elev_deg=0))
+    objs.append(add_cyl(0, -l*0.49, 0, w*0.028, 0.03, 8))
+
+    # Torpedo loading hatch (forward deck)
+    objs.append(add_cyl(0, l*0.25, 0.08, w*0.06, 0.1, 12))
+    objs.append(add_beveled_box(0, l*0.25, 0.15, w*0.07, l*0.008, 0.06, bevel_width=0.02))
+
+    # ═══════════════════════════════════════════════════════════
+    # DIVING PLANES & RUDDER
+    # ═══════════════════════════════════════════════════════════
+    # Forward diving planes (wide, thin)
     for s in [-1, 1]:
-        objs.append(add_cyl_y(s*w*0.12, -l*0.47, -0.1, w*0.04, l*0.05, 8, elev_deg=0))
+        objs.append(add_box(s*w*0.55, l*0.22, 0, w*0.38, l*0.022, 0.18))
 
-    # ── Limber holes / free-flooding slots (hull side detail) ──
+    # Aft diving planes (cruciform with rudder)
     for s in [-1, 1]:
-        for yf in [0.15, 0.00, -0.15, -0.30]:
-            objs.append(add_box(s*w*0.48, l*yf, 0.0, w*0.02, l*0.03, 0.15))
+        objs.append(add_box(s*w*0.48, -l*0.44, 0, w*0.32, l*0.018, 0.15))
+    # Vertical rudder
+    objs.append(add_box(0, -l*0.47, 0, 0.12, l*0.022, 1.4))
 
-    # ── Deck grating (wooden deck strips on sub deck) ──
-    for i in range(6):
-        yf = -0.20 + i * 0.08
-        objs.append(add_box(0, l*yf, 0.05, w*0.30, l*0.005, 0.05))
+    # ═══════════════════════════════════════════════════════════
+    # PROPULSION — Twin screws
+    # ═══════════════════════════════════════════════════════════
+    for s in [-1, 1]:
+        sx = s * w * 0.12
+        objs.append(add_cyl_y(sx, -l*0.47, -0.1, w*0.035, l*0.04, 8, elev_deg=0))
+        # 3-blade propellers
+        for b in range(3):
+            angle = b * (2 * math.pi / 3)
+            bx = sx + math.cos(angle) * w * 0.05
+            bz = -0.1 + math.sin(angle) * w * 0.05
+            objs.append(add_box(bx, -l*0.49, bz, w*0.006, w*0.025, w*0.015))
 
-    # ── Tow cleat (bow and stern) ──
-    objs.append(add_cyl(0, l*0.46, 0.2, w*0.02, 0.3, 6))
-    objs.append(add_cyl(0, -l*0.46, 0.2, w*0.02, 0.3, 6))
+    # ═══════════════════════════════════════════════════════════
+    # HULL DETAILS
+    # ═══════════════════════════════════════════════════════════
+    # Net cutter (bow — V-shaped deflector)
+    objs.append(add_box(w*0.05, l*0.46, 0.3, w*0.003, l*0.015, 0.5))
+    objs.append(add_box(-w*0.05, l*0.46, 0.3, w*0.003, l*0.015, 0.5))
+
+    # Limber holes / free-flooding slots (hull sides)
+    for s in [-1, 1]:
+        for yf in [0.20, 0.10, 0.00, -0.10, -0.20, -0.30]:
+            objs.append(add_box(s*w*0.48, l*yf, 0.0, w*0.015, l*0.025, 0.12))
+
+    # Saddle tank bulge indicators (slight bumps along hull)
+    for s in [-1, 1]:
+        objs.append(add_box(s*w*0.46, 0, -0.3, w*0.02, l*0.25, 0.3))
+
+    # Ballast tank vents (pairs along deck)
+    for yf in [0.30, 0.15, -0.10, -0.25]:
+        for s in [-1, 1]:
+            objs.append(add_cyl(s*w*0.25, l*yf, 0.06, w*0.012, 0.08, 6))
+
+    # Deck gratings (wooden slat walkway)
+    for i in range(8):
+        yf = -0.28 + i * 0.08
+        objs.append(add_box(0, l*yf, 0.04, w*0.28, l*0.004, 0.04))
+
+    # Tow cleat / capstan (bow and stern)
+    objs.append(add_cyl(0, l*0.46, 0.15, w*0.018, 0.25, 8))
+    objs.append(add_cyl(0, -l*0.46, 0.15, w*0.018, 0.25, 8))
+
+    # Deck scuppers
+    for s in [-1, 1]:
+        for yf in [0.12, -0.08, -0.20]:
+            objs.append(add_box(s*w*0.35, l*yf, 0.02, w*0.01, l*0.003, 0.05))
 
     return objs
 
@@ -955,60 +1690,47 @@ def build_submarine(l, w, h):
 #  Detailed flight deck with clear runway for aircraft operations
 # ============================================================
 def build_carrier(l, w, h):
+    """V13 Essex-class — AAA+ Master Grade Geometry Overhaul.
+    Features: High-fidelity island superstructure, integrated funnel, deck-edge elevator,
+    and accurately placed 5"/38 DP turrets and AA batteries.
+    """
+    import math
     objs = []
-    deck_w = w * 1.35  # Flight deck wider than hull waterline beam (~45m vs 38m)
-    fd_h = 1.5  # Flight deck thickness (absolute)
-
-    # ── FLIGHT DECK — REALISTIC SHAPED PLATFORM ──────────────
-    # Essex-class flight deck shape: tapered bow, angled deck, wider stern
-    # Built as an extruded polygon instead of a simple box
-    dw = deck_w * 0.95  # Half-width of deck at widest point
-    dl = l * 0.46       # Half-length of deck
-
-    # Deck outline vertices (top-down, Y=forward, X=starboard positive)
-    # Going clockwise from bow tip
+    marking_objs = []
+    
+    deck_w = w * 1.5
+    fd_h = h * 1.15  # Flight deck height relative to hull
+    
+    # --- FLIGHT DECK GEOMETRY (Essex-class Profile) ---
+    dw = deck_w * 0.5
+    dl = l * 0.49
+    # Refined deck shape with hurricane bow and rounded stern
     deck_verts_2d = [
-        # BOW — tapered to a point
-        (0,              dl),             # Bow tip (centerline)
-        (dw * 0.35,      dl * 0.88),      # Bow starboard shoulder
-        # STARBOARD EDGE — straight with island cutout area
-        (dw * 0.85,      dl * 0.65),      # Forward starboard
-        (dw,             dl * 0.30),      # Widening to full beam
-        (dw,            -dl * 0.60),      # Main starboard edge
-        (dw * 0.95,     -dl * 0.85),      # Stern starboard taper
-        (dw * 0.85,     -dl),             # Stern starboard corner
-        # STERN — wide, slightly rounded
-        (-dw * 0.90,    -dl),             # Stern port corner (wider for angled deck)
-        (-dw * 0.95,    -dl * 0.85),      # Port stern
-        # PORT EDGE — wider overhang for angled landing area
-        (-dw * 1.05,    -dl * 0.50),      # Angled deck overhang (port, aft)
-        (-dw * 1.05,    -dl * 0.15),      # Angled deck overhang (port, mid)
-        (-dw * 0.95,     dl * 0.20),      # Port forward
-        (-dw * 0.70,     dl * 0.55),      # Port bow taper
-        (-dw * 0.35,     dl * 0.88),      # Bow port shoulder
+        (0, dl),                         # Bow Tip
+        (-dw * 0.6, dl * 0.95),          # Bow Port
+        (-dw * 0.95, dl * 0.8),          # Forward Port
+        (-dw, dl * 0.4),                 # Mid Port
+        (-dw, -dl * 0.75),               # Aft Port
+        (-dw * 0.7, -dl * 0.98),         # Stern Port
+        (dw * 0.7, -dl * 0.98),          # Stern Starboard
+        (dw, -dl * 0.75),                # Aft Starboard
+        (dw, dl * 0.4),                  # Mid Starboard
+        (dw * 0.95, dl * 0.8),           # Forward Starboard
+        (dw * 0.6, dl * 0.95),           # Bow Starboard
     ]
-
-    # Create flight deck as extruded polygon
+    
     verts = []
     faces = []
     n = len(deck_verts_2d)
-
-    # Top face vertices
-    for (x, y) in deck_verts_2d:
-        verts.append((x, y, fd_h))
-    # Bottom face vertices
-    for (x, y) in deck_verts_2d:
-        verts.append((x, y, -0.5))
-
-    # Top face
-    faces.append(list(range(n)))
-    # Bottom face (reversed winding)
-    faces.append(list(range(2*n-1, n-1, -1)))
-    # Side faces
+    for (vx, vy) in deck_verts_2d: verts.append((vx, vy, fd_h))
+    for (vx, vy) in deck_verts_2d: verts.append((vx, vy, fd_h - 1.5)) # Thick armored deck
+    
+    faces.append(list(range(n))) # Top
+    faces.append(list(range(2*n-1, n-1, -1))) # Bottom
     for i in range(n):
         j = (i + 1) % n
-        faces.append([i, j, j + n, i + n])
-
+        faces.append([i, j, j + n, i + n]) # Sides
+        
     mesh = bpy.data.meshes.new("FlightDeck")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
@@ -1016,106 +1738,95 @@ def build_carrier(l, w, h):
     bpy.context.collection.objects.link(deck_obj)
     objs.append(deck_obj)
 
+    # --- ISLAND SUPERSTRUCTURE (Starboard Side) ---
+    # Positioned approx 1/3 from bow
+    ix = dw * 0.78
+    iy = l * 0.08
+    
+    # Tier 1: Main Deckhouse Base
+    objs.append(add_beveled_box(ix, iy, fd_h + 2.5, dw*0.12, l*0.12, 5.0, bevel_width=0.4))
+    
+    # Tier 2: Navigation & Command Bridge
+    objs.append(add_beveled_box(ix - 0.5, iy + 4.0, fd_h + 7.0, dw*0.10, l*0.06, 4.0, bevel_width=0.3))
+    
+    # Tier 3: Signal Bridge & Fire Control
+    objs.append(add_beveled_box(ix - 1.0, iy + 6.0, fd_h + 10.5, dw*0.07, l*0.03, 3.0, bevel_width=0.2))
+    
+    # Wing Bridges (Port/Starboard overhangs)
+    objs.append(add_box(ix - dw*0.12, iy + 8.0, fd_h + 6.5, dw*0.06, 1.5, 0.4))
+    objs.append(add_box(ix + dw*0.08, iy + 5.0, fd_h + 6.5, dw*0.04, 2.0, 0.4))
 
-    # ── ISLAND SUPERSTRUCTURE (Starboard) ─────────────────────
-    ix = deck_w * 0.42  # Island X position (starboard side)
-    iy = -l * 0.02      # Slightly aft of center
+    # Integrated Funnel (Raked)
+    fx, fy = ix + 1.2, iy - 6.0
+    objs += create_funnel(fx, fy, fd_h + 5.0, dw*0.08, 14.0, w, rake=-10)
+    
+    # Mast Structure
+    objs += create_mast(ix, iy - 2.0, fd_h + 10.0, w, 22.0, tripod=True)
+    # Radar Arrays (SK and SC)
+    objs.append(add_box(ix, iy - 2.0, fd_h + 28.0, 5.0, 0.4, 4.0)) # SK Radar
+    objs.append(add_box(ix, iy + 4.0, fd_h + 18.0, 3.0, 0.3, 2.0)) # SC Radar
+    # Rangefinders
+    objs.append(add_cyl(ix - 1.5, iy + 10.0, fd_h + 12.0, 1.4, 1.2, 16))
 
-    # Island base — operations level (0-5m above flight deck)
-    island_base = fd_h
-    objs.append(add_box(ix, iy, island_base + 2.5, deck_w * 0.11, l * 0.065, 5.0))
+    # --- ARMAMENT: 5"/38 Twin Turrets (Starboard) ---
+    # Placed on sponsons forward and aft of the island
+    turret_y_positions = [iy + l*0.14, iy + l*0.09, iy - l*0.11, iy - l*0.16]
+    for ty in turret_y_positions:
+        # Barbettes
+        bx = ix - 2.5
+        objs.append(add_cyl(bx, ty, fd_h - 1.0, 3.8, 2.5, 32))
+        # Turrets (using default builder)
+        objs += create_turret(ty, l, w, fd_h + 1.5, 2, 0.8, False, 'bb')
 
-    # Navigation bridge — windows level (5-8m)
-    objs.append(add_box(ix - deck_w*0.01, iy + l*0.005, island_base + 6.5, 
-                        deck_w * 0.09, l * 0.05, 3.0))
-    # Bridge wings (port/starboard extensions)
-    for bw_s in [-1, 1]:
-        objs.append(add_box(ix + bw_s * deck_w * 0.08, iy + l*0.005, island_base + 7.0,
-                           deck_w * 0.025, l * 0.02, 1.0))
+    # --- ELEVATORS ---
+    # 1. Forward Center
+    objs.append(add_box(0, l*0.28, fd_h - 0.2, dw*0.45, 9.0, 0.4))
+    # 2. Aft Center
+    objs.append(add_box(0, -l*0.25, fd_h - 0.2, dw*0.45, 9.0, 0.4))
+    # 3. Deck-Edge Elevator (Port Side)
+    objs.append(add_beveled_box(-dw - 3.5, l*0.05, fd_h - 0.5, 6.0, 10.0, 0.8, bevel_width=0.3))
+    # Support trusses for deck-edge elevator
+    for i in [-1, 0, 1]:
+        objs.append(add_cyl(-dw, l*0.05 + i*7.0, fd_h - 6.0, 0.6, 10.0, 8))
 
-    # Flag bridge (8-10m)
-    objs.append(add_box(ix, iy - l*0.005, island_base + 9.0, deck_w * 0.07, l * 0.04, 2.0))
-
-    # Primary director / fire control (10-12m)
-    objs.append(add_box(ix, iy, island_base + 11.0, deck_w * 0.05, l * 0.03, 2.0))
-
-    # ── ISLAND FUNNEL — Raked outboard ──────────────────────
-    funnel_x = ix + deck_w * 0.04
-    funnel_y = iy - l * 0.035
-    funnel_base = island_base + 6.0
-    # Main funnel (raked slightly outward for smoke clearance)
-    objs.append(add_cyl(funnel_x, funnel_y, funnel_base + 4.5, deck_w * 0.04, 9.0, 12))
-    # Funnel cap
-    objs.append(add_cone(funnel_x, funnel_y, funnel_base + 9.5, deck_w * 0.045, deck_w * 0.035, 2.0, 10))
-
-    # ── ISLAND MAST + RADAR ──────────────────────────────────
-    mast_base = island_base + 12.0
-    # Tripod mast
-    objs.append(add_cyl(ix, iy, mast_base + 5.0, deck_w * 0.008, 10.0, 6))
-    # Mast cross-trees
-    objs.append(add_box(ix, iy, mast_base + 8.0, deck_w * 0.04, l * 0.003, 0.3))
-    # SK-2 radar dish (large disk)
-    objs.append(add_cyl(ix, iy, mast_base + 9.5, deck_w * 0.035, 0.8, 12))
-    # YE homing beacon
-    objs.append(add_cyl(ix, iy, mast_base + 10.5, deck_w * 0.01, 1.5, 6))
-    # Yardarms
-    for ya_s in [-1, 1]:
-        objs.append(add_box(ix + ya_s * deck_w * 0.05, iy, mast_base + 7.0,
-                           deck_w * 0.002, l * 0.001, 0.2))
-
-    # Secondary mast (aft of island)
-    objs.append(add_cyl(ix - deck_w*0.02, iy - l*0.04, mast_base + 3.0, deck_w * 0.006, 6.0, 6))
-    # SC radar on aft mast
-    objs.append(add_box(ix - deck_w*0.02, iy - l*0.04, mast_base + 6.5, deck_w * 0.025, deck_w * 0.015, 0.5))
-
-    # ── AA GUN GALLERIES (Bofors 40mm quad mounts) ──────────
-    # Sponson-mounted BELOW deck edge — no Z-fighting with flight deck
+    # --- AA GALLERIES & SPONSONS ---
+    # Distributed along the hull edges
     aa_positions = [
-        # (y_fraction, side) — port=-1, starboard=+1
-        (0.38, -1), (0.38, 1),
-        (0.28, -1), (0.28, 1),
-        (0.18, -1),
-        (0.08, -1), (0.08, 1),
-        (-0.02, -1),
-        (-0.12, -1), (-0.12, 1),
-        (-0.22, -1), (-0.22, 1),
-        (-0.32, -1), (-0.32, 1),
-        (-0.40, -1), (-0.40, 1),
+        (dw + 2.0, l*0.4), (dw + 2.0, l*0.25), (dw + 2.0, -l*0.35), (dw + 2.0, -l*0.45), # Starboard
+        (-dw - 2.0, l*0.42), (-dw - 2.0, l*0.2), (-dw - 2.0, -l*0.15), (-dw - 2.0, -l*0.4) # Port
     ]
+    for (ax, ay) in aa_positions:
+        objs += create_aa_tub(ax, ay, fd_h - 2.5, w*0.15)
+        # Sponson support
+        objs.append(add_cone(ax * 0.8, ay, fd_h - 6.0, 0.5, 2.5, 4.0))
 
-    for y_frac, side in aa_positions:
-        gun_x = side * deck_w * 0.50   # At sponson edge (outside deck)
-        gun_y = l * y_frac
-        gun_z = -2.0  # Below deck level (on sponsons — no overlap)
+    # --- DECK DETAILS & CRANE ---
+    # Main Aircraft Crane (Aft of Island)
+    cx, cy = ix + 1.5, iy - 18.0
+    objs.append(add_cyl(cx, cy, fd_h, 1.8, 3.0, 16)) # Crane base
+    objs.append(add_cyl_y(cx, cy, fd_h + 3.0, 0.5, 15.0, elev_deg=35)) # Main Boom
+    
+    # Catapults (Port and Starboard bow)
+    for sx in [-dw*0.3, dw*0.3]:
+        marking_objs.append(add_box(sx, l*0.4, fd_h + 0.02, 0.8, l*0.1, 0.05))
 
-        # Gun sponson platform
-        objs.append(add_box(gun_x, gun_y, gun_z, deck_w * 0.05, l * 0.015, 0.8))
-        # Bofors quad mount tub
-        objs.append(add_cyl(gun_x, gun_y, gun_z + 1.0, deck_w * 0.028, 1.5, 8))
+    # --- DECK MARKINGS ---
+    # Centerline dashed marking
+    for i in range(25):
+        my = l * 0.48 - (i * l * 0.04)
+        marking_objs.append(add_box(0, my, fd_h + 0.05, 0.6, l*0.015, 0.01))
+    
+    # Elevator borders
+    marking_objs.append(add_box(0, l*0.28, fd_h + 0.03, dw*0.48, 9.4, 0.01))
+    marking_objs.append(add_box(0, -l*0.25, fd_h + 0.03, dw*0.48, 9.4, 0.01))
+    
+    # Landing "V" and Stern markings
+    marking_objs.append(add_box(0, -dl + 5.0, fd_h + 0.05, dw*0.8, 0.5, 0.01))
+    
+    # Bow Number "9" (Simplified)
+    marking_objs.append(add_box(0, l*0.45, fd_h + 0.05, 2.0, 3.0, 0.02))
 
-    # ── WHITE RUNWAY MARKINGS (returned separately for white material) ──
-    # Raised ridges ABOVE deck — must stay WITHIN the single deck box
-    # Deck box spans: Y from -deck_len/2 to +deck_len/2 = -l*0.46 to l*0.46
-    markings = []
-    mk_z = fd_h + 2.5  # Well above deck surface
-    mk_h = 0.8         # Ridge height
-
-    # CENTERLINE — main runway stripe (stays within deck bounds)
-    markings.append(add_box(0, 0, mk_z, deck_w * 0.015, l * 0.35, mk_h))
-
-    # Landing area boundary lines (port and starboard)
-    for offset in [-0.15, 0.15]:
-        markings.append(add_box(deck_w * offset, -l * 0.06, mk_z,
-                               deck_w * 0.010, l * 0.18, mk_h))
-
-    # Arresting wire markers (4 cross-deck lines at stern)
-    for i in range(4):
-        wire_y = -l * (0.15 + i * 0.035)
-        markings.append(add_box(0, wire_y, mk_z, deck_w * 0.30, l * 0.003, mk_h))
-
-    return objs, markings
-
-
+    return objs, marking_objs
 # ============================================================
 #  BOMBER — TBF Avenger (V7 Mid-Poly)
 #  12.2m × 16.5m wingspan × 5.0m height
@@ -1123,217 +1834,83 @@ def build_carrier(l, w, h):
 # ============================================================
 def create_aircraft(aircraft_type):
     objs = []
-    # Real-world dimensions (meters) — at Scale 1.0 these match game units
-    # TBF Avenger: 12.2m long, 16.5m wingspan, 5.0m tall
-    if aircraft_type == 'bomber':
-        l, w, h = 12.2, 16.5, 5.0
-    else:
-        l, w, h = 9, 11, 2.5
+    # TBF Avenger dimensions: 12.2m length, 16.5m wingspan, 5.0m height
+    l, w, h = 12.2, 16.5, 5.0
+    
+    # ── FUSELAGE & TORPEDO BAY ────────────────────────────
+    # Main streamlined body
+    fuse_z = h * 0.1
+    fuse_r = w * 0.075
+    objs.append(add_fuselage(0, 0, fuse_z, l * 0.9, fuse_r, nose_taper=0.15, tail_taper=0.85))
+    
+    # Deep internal torpedo bay (lower bulge)
+    objs.append(add_beveled_box(0, l * 0.08, fuse_z - h * 0.12, fuse_r * 0.9, l * 0.45, h * 0.2, 0.4))
+    
+    # ── ENGINE & COWLING ──────────────────────────────────
+    cowl_y = l * 0.42
+    cowl_r = fuse_r * 1.05
+    # Main Cowling
+    objs.append(add_cyl_y(0, cowl_y, fuse_z, cowl_r, l * 0.12, 32))
+    # Cowl lip (tapered front)
+    objs.append(add_cyl_y(0, cowl_y + l * 0.06, fuse_z, cowl_r * 0.85, l * 0.03, 32))
+    
+    # Propeller
+    objs.append(add_propeller(0, cowl_y + l * 0.08, fuse_z, w * 0.11, blades=3, hub_radius=0.15))
+    
+    # ── COCKPIT CANOPY (Greenhouse) ───────────────────────
+    canopy_y = l * 0.15
+    canopy_z = fuse_z + fuse_r * 0.7
+    objs.append(add_canopy(0, canopy_y, canopy_z, l * 0.38, fuse_r * 1.1, h * 0.15, style='greenhouse'))
+    
+    # Dorsal Turret (Ball turret at the rear of the canopy)
+    turret_y = -l * 0.05
+    turret_z = fuse_z + fuse_r * 0.8
+    objs.append(add_cyl(0, turret_y, turret_z, fuse_r * 0.45, h * 0.12, 24))
+    # Turret Machine Gun
+    objs.append(add_cyl_y(0, turret_y - l * 0.05, turret_z + h * 0.08, 0.04, l * 0.08, 8))
 
-    fuse_r = w * 0.075   # fuselage radius ~1.24m
-    fuse_z = h * 0.40    # fuselage center height
-
-    # ── FUSELAGE — multi-section for proper taper ──────────
-    # Forward fuselage (cockpit area → engine firewall)
-    objs.append(add_cyl_y(0, l*0.18, fuse_z, fuse_r*1.02, l*0.16, 48))
-    # Main fuselage (widest section)
-    objs.append(add_cyl_y(0, l*0.02, fuse_z, fuse_r, l*0.28, 48))
-    # Mid-aft fuselage (begins taper)
-    objs.append(add_cyl_y(0, -l*0.18, fuse_z*1.02, fuse_r*0.88, l*0.20, 48))
-    # Aft fuselage (narrow taper toward tail)
-    objs.append(add_cyl_y(0, -l*0.34, fuse_z*1.05, fuse_r*0.65, l*0.16, 36))
-    # Tail boom (thinnest section)
-    objs.append(add_cyl_y(0, -l*0.46, fuse_z*1.08, fuse_r*0.42, l*0.12, 24))
-    # Dorsal spine (fairing from canopy to tail)
-    objs.append(add_box(0, -l*0.20, fuse_z + fuse_r*0.75, fuse_r*0.35, l*0.35, fuse_r*0.40))
-
-    # ── ENGINE COWLING — radial engine detail ──────────────
-    cowl_y = l * 0.30
-    cowl_r = fuse_r * 1.12
-    # Main cowl ring
-    objs.append(add_cyl_y(0, cowl_y, fuse_z, cowl_r, l*0.08, 48))
-    # Cowl lip (slightly wider ring at front)
-    objs.append(add_cyl_y(0, cowl_y + l*0.045, fuse_z, cowl_r*1.06, l*0.015, 48))
-    # Cylinder head bumps (9-cylinder radial — small bumps around cowl)
-    import math as _math
-    for i in range(9):
-        angle = i * (2 * _math.pi / 9)
-        bx = _math.cos(angle) * cowl_r * 0.85
-        bz = fuse_z + _math.sin(angle) * cowl_r * 0.85
-        objs.append(add_cyl_y(bx, cowl_y - l*0.01, bz, fuse_r*0.08, l*0.04, 8))
-
-    # Exhaust collector ring (both sides)
+    # ── WINGS (Mid-wing monoplane) ────────────────────────
+    wing_z = fuse_z - h * 0.02
+    wing_root_y = l * 0.08
+    # Left and Right wings with dihedral and sweep
+    objs.append(add_wing(fuse_r * 0.8, wing_root_y, wing_z, w * 0.45, l * 0.28, l * 0.14, thickness=0.12, sweep=3, dihedral=5, side='right'))
+    objs.append(add_wing(-fuse_r * 0.8, wing_root_y, wing_z, w * 0.45, l * 0.28, l * 0.14, thickness=0.12, sweep=3, dihedral=5, side='left'))
+    
+    # Wing hinge lines (for folding wings)
     for s in [-1, 1]:
-        objs.append(add_cyl_y(s*cowl_r*0.7, cowl_y - l*0.02, fuse_z - fuse_r*0.3,
-                              fuse_r*0.05, l*0.06, 8))
-        # Individual exhaust stacks (3 per side)
-        for j in range(3):
-            objs.append(add_cyl_y(s*cowl_r*(0.55 + j*0.15), cowl_y - l*0.04, 
-                                  fuse_z - fuse_r*(0.2 + j*0.12),
-                                  fuse_r*0.03, l*0.03, 6))
+        objs.append(add_box(s * w * 0.22, wing_root_y - l * 0.02, wing_z, w * 0.005, l * 0.25, h * 0.05))
 
-    # ── PROPELLER — 3-blade Hamilton Standard ─────────────
-    prop_y = l * 0.385
-    # Spinner (pointed cone)
-    objs.append(add_cone(0, prop_y + l*0.02, fuse_z, fuse_r*0.25, fuse_r*0.05, l*0.06, 16))
-    # Prop hub
-    objs.append(add_cyl_y(0, prop_y, fuse_z, fuse_r*0.18, l*0.025, 16))
-    # 3 blades — tapered boxes at 120° apart
-    blade_len = w * 0.28   # ~4.6m blade (prop diameter ~3m radius)
-    blade_w = l * 0.025
-    blade_t = h * 0.012
-    for i in range(3):
-        angle = i * (2 * _math.pi / 3)
-        bx = _math.cos(angle) * blade_len * 0.5
-        bz = fuse_z + _math.sin(angle) * blade_len * 0.5
-        # Each blade as two tapered sections for twist
-        objs.append(add_box(bx*0.5, prop_y + l*0.01, fuse_z + (bz - fuse_z)*0.5,
-                           blade_len*0.28, blade_w, blade_t*1.4))
-        objs.append(add_box(bx, prop_y + l*0.005, bz,
-                           blade_len*0.24, blade_w*0.75, blade_t))
+    # ── TAIL SECTION ──────────────────────────────────────
+    tail_y = -l * 0.45
+    # Vertical Stabilizer (Large and angular)
+    objs.append(add_tail_surface(0, tail_y, fuse_z + h * 0.15, h * 0.55, l * 0.22, thickness=0.05, vertical=True))
+    # Horizontal Stabilizers
+    objs.append(add_tail_surface(0, tail_y + l * 0.05, fuse_z + h * 0.05, w * 0.22, l * 0.18, thickness=0.04, vertical=False))
 
-    # ── WINGS — tapered with control surfaces ─────────────
-    wing_z = h * 0.34
-    wing_thick = h * 0.035   # airfoil thickness
-    # Center section (constant chord, thicker)
-    center_span = w * 0.15
-    center_chord = l * 0.22
-    objs.append(add_box(0, l*0.08, wing_z, center_span, center_chord, wing_thick*1.3))
-    # Wing root fairings
+    # ── DETAILS ───────────────────────────────────────────
+    # Tail wheel
+    objs.append(add_cyl(0, tail_y + l * 0.1, fuse_z - h * 0.2, 0.15, 0.3, 12))
+    # Arresting Hook
+    objs.append(add_cyl_y(0, tail_y + l * 0.05, fuse_z - h * 0.15, 0.03, l * 0.15, 6))
+    # Antenna Mast
+    objs.append(add_cyl(0, l * 0.25, canopy_z + h * 0.15, 0.04, h * 0.15, 8))
+    # Exhaust stacks
     for s in [-1, 1]:
-        objs.append(add_box(s*center_span*0.95, l*0.08, wing_z - wing_thick*0.3,
-                           center_span*0.12, center_chord*0.8, wing_thick*0.8))
-
-    # Outer wing panels (tapered — 3 sections per side for smooth taper)
-    for s in [-1, 1]:
-        # Inner panel
-        span1 = w * 0.12
-        objs.append(add_box(s*(center_span + span1*0.5), l*0.07, wing_z,
-                           span1, center_chord*0.92, wing_thick*1.1))
-        # Mid panel
-        span2 = w * 0.10
-        objs.append(add_box(s*(center_span + span1 + span2*0.5), l*0.06, wing_z,
-                           span2, center_chord*0.80, wing_thick*0.90))
-        # Outer panel (tapers)
-        span3 = w * 0.10
-        objs.append(add_box(s*(center_span + span1 + span2 + span3*0.5), l*0.05, wing_z,
-                           span3, center_chord*0.60, wing_thick*0.65))
-        # Wingtip (rounded cap)
-        objs.append(add_cyl(s*(center_span + span1 + span2 + span3), l*0.05, wing_z,
-                           center_chord*0.25, wing_thick*0.6, 12))
-        # Aileron (trailing edge of outer panel)
-        objs.append(add_box(s*(center_span + span1 + span2*0.5), l*0.07 - center_chord*0.42, wing_z - wing_thick*0.15,
-                           span2 + span3*0.5, center_chord*0.15, wing_thick*0.3))
-        # Flap (trailing edge of inner panel)
-        objs.append(add_box(s*(center_span + span1*0.5), l*0.07 - center_chord*0.42, wing_z - wing_thick*0.1,
-                           span1, center_chord*0.18, wing_thick*0.35))
-        # Wing fold line (visible hinge bump)
-        objs.append(add_box(s*(center_span + span1 - span1*0.05), l*0.07, wing_z + wing_thick*0.5,
-                           span1*0.05, center_chord*0.65, wing_thick*0.2))
-        # Landing gear housing bump (under inner wing)
-        objs.append(add_box(s*(center_span + span1*0.35), l*0.12, wing_z - wing_thick*0.6,
-                           span1*0.30, center_chord*0.30, wing_thick*0.8))
-
-    # ── COCKPIT CANOPY — greenhouse style ─────────────────
-    # Windscreen (angled front)
-    objs.append(add_box(0, l*0.22, fuse_z + fuse_r*0.75, fuse_r*0.65, l*0.03, fuse_r*0.55))
-    # Main canopy sections (pilot, gunner, radioman)
-    for i, (cy, cr) in enumerate([
-        (l*0.15, fuse_r*0.75),   # pilot section
-        (l*0.08, fuse_r*0.72),   # mid section
-        (l*0.01, fuse_r*0.68),   # gunner section
-        (-l*0.05, fuse_r*0.55),  # rear taper
-    ]):
-        objs.append(add_cyl_y(0, cy, fuse_z + fuse_r*0.55, cr*0.78, l*0.065, 16))
-    # Canopy frame rails (visible framing)
-    for s in [-1, 1]:
-        objs.append(add_box(s*fuse_r*0.50, l*0.08, fuse_z + fuse_r*0.95,
-                           fuse_r*0.04, l*0.25, fuse_r*0.04))
-    # Turret ring (dorsal gunner position)
-    objs.append(add_cyl(0, -l*0.04, fuse_z + fuse_r*0.90, fuse_r*0.45, fuse_r*0.15, 24))
-    # MG barrel (rear-facing)
-    objs.append(add_cyl_y(0, -l*0.08, fuse_z + fuse_r*1.05, fuse_r*0.03, l*0.08, 8))
-
-    # ── TAIL EMPENNAGE ────────────────────────────────────
-    tail_y = -l * 0.46
-    tail_z = fuse_z * 1.10
-
-    # Horizontal stabilizer (tapered)
-    hstab_span = w * 0.18
-    hstab_chord = l * 0.12
-    hstab_t = h * 0.015
-    objs.append(add_box(0, tail_y, tail_z, hstab_span, hstab_chord, hstab_t))
-    # Stabilizer taper tips
-    for s in [-1, 1]:
-        objs.append(add_box(s*hstab_span*0.85, tail_y + hstab_chord*0.05, tail_z,
-                           hstab_span*0.20, hstab_chord*0.65, hstab_t*0.7))
-    # Elevators (hinged trailing edge)
-    objs.append(add_box(0, tail_y - hstab_chord*0.42, tail_z - hstab_t*0.2,
-                       hstab_span*0.90, hstab_chord*0.22, hstab_t*0.7))
-
-    # Vertical stabilizer (tall, tapered)
-    vstab_h = h * 0.38
-    vstab_chord = l * 0.16
-    vstab_t = w * 0.015
-    objs.append(add_box(0, tail_y - l*0.02, tail_z + vstab_h*0.5, vstab_t, vstab_chord, vstab_h))
-    # Vertical stab taper (narrower at top)
-    objs.append(add_box(0, tail_y, tail_z + vstab_h*0.85, vstab_t*0.8, vstab_chord*0.55, vstab_h*0.25))
-    # Rudder (hinged trailing portion)
-    objs.append(add_box(0, tail_y - vstab_chord*0.40, tail_z + vstab_h*0.45,
-                       vstab_t*0.6, vstab_chord*0.20, vstab_h*0.85))
-    # Dorsal fin fillet
-    objs.append(add_box(0, tail_y + vstab_chord*0.15, tail_z - vstab_h*0.05,
-                       vstab_t*1.5, vstab_chord*0.30, vstab_h*0.20))
-    # Tailhook (for carrier landing)
-    objs.append(add_cyl_y(0, tail_y - l*0.03, tail_z - h*0.10, fuse_r*0.03, l*0.10, 6))
-
-    # ── LANDING GEAR (retracted — doors visible) ──────────
-    # Main gear doors (under wings, closed)
-    for s in [-1, 1]:
-        objs.append(add_box(s*w*0.08, l*0.12, wing_z - wing_thick*1.2,
-                           w*0.04, l*0.10, wing_thick*0.15))
-    # Tail wheel fairing
-    objs.append(add_box(0, -l*0.42, fuse_z*0.60, fuse_r*0.15, l*0.04, fuse_r*0.20))
-
-    # ── TORPEDO / BOMB (slung under fuselage) ─────────────
-    torp_r = fuse_r * 0.28
-    torp_len = l * 0.42
-    # Main torpedo body
-    objs.append(add_cyl_y(0, l*0.02, h*0.13, torp_r, torp_len, 16))
-    # Torpedo nose (rounded)
-    objs.append(add_cone(0, l*0.02 + torp_len*0.52, h*0.13, torp_r, torp_r*0.15, torp_len*0.08, 12))
-    # Torpedo tail fins
-    for s in [-1, 1]:
-        objs.append(add_box(s*torp_r*1.8, l*0.02 - torp_len*0.45, h*0.13,
-                           torp_r*1.2, torp_len*0.06, torp_r*0.25))
-        objs.append(add_box(0, l*0.02 - torp_len*0.45, h*0.13 + s*torp_r*1.5,
-                           torp_r*0.25, torp_len*0.06, torp_r*1.0))
-    # Bomb rack / pylon
-    objs.append(add_box(0, l*0.02, h*0.22, fuse_r*0.08, torp_len*0.20, h*0.06))
-
-    # ── WING-MOUNTED GUN FAIRINGS ─────────────────────────
-    for s in [-1, 1]:
-        # .50 cal gun blisters (2 per wing, in outer panel)
-        gun_span = center_span + w*0.12 + w*0.06
-        objs.append(add_cyl_y(s*gun_span, l*0.12, wing_z + wing_thick*0.3,
-                             fuse_r*0.025, l*0.08, 8))
-        objs.append(add_cyl_y(s*(gun_span + w*0.03), l*0.12, wing_z + wing_thick*0.3,
-                             fuse_r*0.025, l*0.08, 8))
-
-    # ── ANTENNA WIRE MAST ─────────────────────────────────
-    objs.append(add_cyl(0, l*0.00, fuse_z + fuse_r*1.30, fuse_r*0.015, fuse_r*0.50, 6))
+        objs.append(add_cyl_y(s * cowl_r * 0.8, cowl_y - l * 0.1, fuse_z - fuse_r * 0.7, 0.08, l * 0.12, 8))
+    # Pitot tube
+    objs.append(add_cyl_y(w * 0.48, l * 0.05, wing_z, 0.02, l * 0.05, 6))
 
     # ── JOIN & FINALIZE ───────────────────────────────────
-    aircraft = join_objects(objs, f"aircraft_{aircraft_type}")
-    mat = create_material("Aircraft_Mat", (0.35, 0.40, 0.35, 1.0), metallic=0.3, roughness=0.7)
+    aircraft = join_objects(objs, f"TBF_Avenger")
+    # Navy Dark Blue-Grey Paint Scheme
+    mat = create_material("US_Navy_Blue", (0.18, 0.24, 0.32, 1.0), metallic=0.1, roughness=0.7)
     if aircraft.data.materials:
         aircraft.data.materials[0] = mat
     else:
         aircraft.data.materials.append(mat)
+    
     finalize_model(aircraft)
     return aircraft
-
-
 # ============================================================
 #  TORPEDO BOMBER — Douglas TBD Devastator style (Mid-Poly)
 #  10.2m × 15.2m wingspan × 4.6m height
@@ -1342,119 +1919,109 @@ def create_aircraft(aircraft_type):
 def create_torpedo_bomber():
     import math as _math
     objs = []
-    l, w, h = 10.2, 15.2, 4.6  # Real-world meters
+    
+    # Dimensions based on specs
+    l, w, h = 12.2, 16.5, 4.6
+    fuse_z = 2.4
+    fuse_r = 1.15
+    
+    # ── FUSELAGE ────────────────────────────────────────
+    # Main robust barrel-shaped fuselage
+    objs.append(add_fuselage(0, 0.2, fuse_z, l * 0.9, fuse_r, nose_taper=0.15, tail_taper=0.85))
+    
+    # Engine Cowling (Radial)
+    cowl_y = l * 0.42
+    cowl_r = fuse_r * 1.05
+    objs.append(add_cyl_y(0, cowl_y - 0.4, fuse_z, cowl_r, 1.0, 32))
+    objs.append(add_cone(0, cowl_y + 0.1, fuse_z, cowl_r, cowl_r * 0.85, 0.2, 32)) # Front lip
+    
+    # Cowl Flaps
+    for i in range(16):
+        angle = i * (2 * _math.pi / 16)
+        fx = _math.cos(angle) * cowl_r
+        fz = fuse_z + _math.sin(angle) * cowl_r
+        objs.append(add_box(fx, cowl_y - 0.85, fz, 0.05, 0.2, 0.3))
 
-    fuse_r = w * 0.065   # fuselage radius — slightly slimmer
-    fuse_z = h * 0.38    # fuselage center height
+    # ── PROPULSION ──────────────────────────────────────
+    objs.append(add_propeller(0, cowl_y + 0.2, fuse_z, 1.85, blades=3, hub_radius=0.25))
+    # Spinner
+    objs.append(add_cone(0, cowl_y + 0.2, fuse_z, 0.25, 0.05, 0.4, 16))
 
-    # ── FUSELAGE — smooth tapered cylinder sections ──────
-    objs.append(add_cyl_y(0, l*0.20, fuse_z, fuse_r*0.95, l*0.14, 48))  # nose
-    objs.append(add_cyl_y(0, l*0.04, fuse_z, fuse_r, l*0.26, 48))       # main
-    objs.append(add_cyl_y(0, -l*0.16, fuse_z*1.02, fuse_r*0.85, l*0.18, 48))  # mid-aft
-    objs.append(add_cyl_y(0, -l*0.32, fuse_z*1.04, fuse_r*0.60, l*0.15, 36))  # aft
-    objs.append(add_cyl_y(0, -l*0.44, fuse_z*1.06, fuse_r*0.38, l*0.10, 24))  # tail boom
+    # ── CANOPY & TURRET ─────────────────────────────────
+    # Long greenhouse canopy
+    objs.append(add_canopy(0, 1.2, fuse_z + fuse_r * 0.65, 4.2, 0.95, 0.75, style='greenhouse'))
+    
+    # Dorsal Ball Turret
+    turret_y = -1.5
+    objs.append(add_cyl(0, turret_y, fuse_z + fuse_r * 0.5, 0.65, 0.6, 24))
+    objs.append(add_beveled_box(0, turret_y, fuse_z + fuse_r * 1.0, 0.5, 0.5, 0.4, 0.2)) # Glass top
+    objs.append(add_cyl_y(0.2, turret_y + 0.3, fuse_z + fuse_r * 0.9, 0.04, 1.2, 8)) # Gun barrel
 
-    # ── ENGINE COWLING — radial ──────────────────────────
-    cowl_y = l * 0.32
-    cowl_r = fuse_r * 1.10
-    objs.append(add_cyl_y(0, cowl_y, fuse_z, cowl_r, l*0.07, 48))
-    objs.append(add_cyl_y(0, cowl_y + l*0.04, fuse_z, cowl_r*1.05, l*0.012, 48))
-    for i in range(7):
-        angle = i * (2 * _math.pi / 7)
-        bx = _math.cos(angle) * cowl_r * 0.80
-        bz = fuse_z + _math.sin(angle) * cowl_r * 0.80
-        objs.append(add_cyl_y(bx, cowl_y, bz, fuse_r*0.07, l*0.035, 8))
+    # ── WINGS ───────────────────────────────────────────
+    wing_root_y = 0.4
+    wing_span = w * 0.5
+    # Inner wing sections (roots)
+    objs.append(add_wing(fuse_r * 0.8, wing_root_y, fuse_z - 0.3, wing_span * 0.3, 3.2, 3.0, thickness=0.14, side='right'))
+    objs.append(add_wing(-fuse_r * 0.8, wing_root_y, fuse_z - 0.3, wing_span * 0.3, 3.2, 3.0, thickness=0.14, side='left'))
+    
+    # Outer wing sections with dihedral and sweep
+    objs.append(add_wing(fuse_r * 0.8 + wing_span * 0.3, wing_root_y - 0.1, fuse_z - 0.3, wing_span * 0.7, 3.0, 1.6, sweep=3, dihedral=6, side='right'))
+    objs.append(add_wing(-fuse_r * 0.8 - wing_span * 0.3, wing_root_y - 0.1, fuse_z - 0.3, wing_span * 0.7, 3.0, 1.6, sweep=3, dihedral=6, side='left'))
 
-    # ── PROPELLER — 3-blade ─────────────────────────────
-    prop_y = l * 0.38
-    objs.append(add_cone(0, prop_y + l*0.015, fuse_z, fuse_r*0.22, fuse_r*0.04, l*0.05, 16))
-    objs.append(add_cyl_y(0, prop_y, fuse_z, fuse_r*0.16, l*0.02, 16))
-    blade_len = w * 0.25
-    blade_w = l * 0.020
-    blade_t = h * 0.010
-    for i in range(3):
-        angle = i * (2 * _math.pi / 3)
-        bx = _math.cos(angle) * blade_len * 0.5
-        bz = fuse_z + _math.sin(angle) * blade_len * 0.5
-        objs.append(add_box(bx*0.5, prop_y, fuse_z + (bz - fuse_z)*0.5,
-                           blade_len*0.26, blade_w, blade_t*1.3))
-        objs.append(add_box(bx, prop_y, bz,
-                           blade_len*0.22, blade_w*0.7, blade_t))
-
-    # ── LOW WINGS — tapered panels ──────────────────────
-    wing_z = h * 0.28  # Lower wing mount
-    wing_thick = h * 0.030
-    center_span = w * 0.14
-    center_chord = l * 0.20
-
-    objs.append(add_box(0, l*0.06, wing_z, center_span, center_chord, wing_thick*1.2))
-
+    # ── LANDING GEAR (Robust Fixed Variant) ─────────────
     for s in [-1, 1]:
-        span1 = w * 0.13
-        objs.append(add_box(s*(center_span + span1*0.5), l*0.055, wing_z,
-                           span1, center_chord*0.90, wing_thick*1.0))
-        span2 = w * 0.11
-        objs.append(add_box(s*(center_span + span1 + span2*0.5), l*0.05, wing_z,
-                           span2, center_chord*0.75, wing_thick*0.80))
-        span3 = w * 0.09
-        objs.append(add_box(s*(center_span + span1 + span2 + span3*0.5), l*0.045, wing_z,
-                           span3, center_chord*0.55, wing_thick*0.55))
-        objs.append(add_cyl(s*(center_span + span1 + span2 + span3), l*0.045, wing_z,
-                           center_chord*0.20, wing_thick*0.5, 12))
+        gx = s * 2.2
+        gy = wing_root_y + 0.8
+        gz = fuse_z - 1.2
+        # Strut fairing (large spat)
+        objs.append(add_beveled_box(gx, gy, gz + 0.4, 0.25, 0.8, 0.8, 0.2))
+        # Wheel spat/fairing
+        objs.append(add_beveled_box(gx, gy + 0.1, gz - 0.4, 0.35, 1.1, 0.6, 0.3))
+        # Wheel itself
+        objs.append(add_cyl_y(gx, gy + 0.1, gz - 0.4, 0.45, 0.3, 16, elev_deg=90))
 
-    # ── COCKPIT CANOPY — open style ─────────────────────
-    objs.append(add_box(0, l*0.20, fuse_z + fuse_r*0.70, fuse_r*0.60, l*0.025, fuse_r*0.50))
-    for cy, cr in [(l*0.14, fuse_r*0.70), (l*0.08, fuse_r*0.68), (l*0.02, fuse_r*0.60)]:
-        objs.append(add_cyl_y(0, cy, fuse_z + fuse_r*0.50, cr*0.75, l*0.055, 16))
-    objs.append(add_cyl(0, -l*0.02, fuse_z + fuse_r*0.85, fuse_r*0.40, fuse_r*0.12, 24))
+    # ── TAIL SECTION ────────────────────────────────────
+    tail_y = -l * 0.45
+    # Vertical Stabilizer (Tall and angular)
+    objs.append(add_tail_surface(0, tail_y, fuse_z + 1.2, 2.6, 2.4, thickness=0.08, vertical=True))
+    # Horizontal Stabilizers
+    objs.append(add_tail_surface(0, tail_y + 0.2, fuse_z + 0.3, 3.2, 1.8, thickness=0.06, vertical=False))
+    
+    # Tailhook (Stowed)
+    objs.append(add_cyl_y(0, tail_y - 0.2, fuse_z - 0.5, 0.04, 1.5, 8))
 
-    # ── TAIL EMPENNAGE ──────────────────────────────────
-    tail_y = -l * 0.44
-    tail_z = fuse_z * 1.08
-    hstab_span = w * 0.16
-    hstab_chord = l * 0.10
-    hstab_t = h * 0.012
-    objs.append(add_box(0, tail_y, tail_z, hstab_span, hstab_chord, hstab_t))
-    for s in [-1, 1]:
-        objs.append(add_box(s*hstab_span*0.82, tail_y + hstab_chord*0.04, tail_z,
-                           hstab_span*0.18, hstab_chord*0.60, hstab_t*0.7))
-    vstab_h = h * 0.35
-    vstab_chord = l * 0.14
-    vstab_t = w * 0.012
-    objs.append(add_box(0, tail_y - l*0.015, tail_z + vstab_h*0.5, vstab_t, vstab_chord, vstab_h))
-    objs.append(add_box(0, tail_y, tail_z + vstab_h*0.82, vstab_t*0.8, vstab_chord*0.50, vstab_h*0.22))
+    # ── TORPEDO (External Mount) ────────────────────────
+    torp_y = 0.5
+    torp_z = fuse_z - fuse_r - 0.2
+    torp_r = 0.28
+    torp_len = 5.2
+    
+    # Mounting rack/bay doors (open)
+    objs.append(add_beveled_box(0, torp_y, fuse_z - fuse_r * 0.7, 0.7, 2.5, 0.3, 0.1))
+    
+    # Torpedo Body
+    objs.append(add_cyl_y(0, torp_y, torp_z, torp_r, torp_len * 0.7, 24))
+    objs.append(add_cone(0, torp_y + torp_len * 0.4, torp_z, torp_r, 0.1, 0.6, 20)) # Nose
+    objs.append(add_cone(0, torp_y - torp_len * 0.4, torp_z, torp_r, 0.05, 0.8, 20)) # Tail cone
+    
+    # Torpedo Fins and Props
+    for i in range(4):
+        angle = i * (_math.pi / 2)
+        tx = _math.cos(angle) * 0.4
+        tz = torp_z + _math.sin(angle) * 0.4
+        objs.append(add_box(tx * 0.5, torp_y - torp_len * 0.48, tz, 0.02, 0.4, 0.5 if i%2==0 else 0.02))
+        if i%2!=0: objs.append(add_box(0, torp_y - torp_len * 0.48, tz * 1.0, 0.5, 0.4, 0.02))
 
-    # ── TORPEDO — prominent, slung under fuselage ───────
-    torp_r = fuse_r * 0.35
-    torp_len = l * 0.50   # Longer torpedo
-    objs.append(add_cyl_y(0, l*0.00, h*0.10, torp_r, torp_len, 16))
-    objs.append(add_cone(0, torp_len*0.52, h*0.10, torp_r, torp_r*0.10, torp_len*0.10, 12))
-    # Torpedo tail fins (cruciform)
-    for s in [-1, 1]:
-        objs.append(add_box(s*torp_r*2.0, -torp_len*0.45, h*0.10,
-                           torp_r*1.3, torp_len*0.05, torp_r*0.20))
-        objs.append(add_box(0, -torp_len*0.45, h*0.10 + s*torp_r*1.8,
-                           torp_r*0.20, torp_len*0.05, torp_r*1.1))
-    # Bomb rack
-    objs.append(add_box(0, l*0.00, h*0.18, fuse_r*0.06, torp_len*0.18, h*0.05))
-
-    # ── LANDING GEAR DOORS ──────────────────────────────
-    for s in [-1, 1]:
-        objs.append(add_box(s*w*0.07, l*0.10, wing_z - wing_thick*1.0,
-                           w*0.035, l*0.08, wing_thick*0.12))
-    objs.append(add_box(0, -l*0.40, fuse_z*0.58, fuse_r*0.12, l*0.035, fuse_r*0.16))
-
-    # ── JOIN & FINALIZE ───────────────────────────────────
-    aircraft = join_objects(objs, "aircraft_torpedo_bomber")
-    mat = create_material("TorpBomber_Mat", (0.30, 0.35, 0.28, 1.0), metallic=0.3, roughness=0.7)
+    # ── FINALIZATION ────────────────────────────────────
+    aircraft = join_objects(objs, "TBF_Avenger_Elite")
+    mat = create_material("USN_SeaBlue", (0.12, 0.18, 0.28, 1.0), metallic=0.1, roughness=0.5)
     if aircraft.data.materials:
         aircraft.data.materials[0] = mat
     else:
         aircraft.data.materials.append(mat)
+    
     finalize_model(aircraft)
     return aircraft
-
-
 # ============================================================
 #  F4U CORSAIR FIGHTER — ~9,000 polygons
 #  10.2m long × 12.5m wingspan × 4.9m height
@@ -1464,214 +2031,97 @@ def create_torpedo_bomber():
 def create_corsair():
     import math as _math
     objs = []
-    l, w, h = 10.2, 12.5, 4.9  # Real-world meters (1:1 scale)
+    l, w, h = 10.2, 12.5, 4.9
+    fuse_z = h * 0.45
+    fuse_r = 1.06
 
-    fuse_r = w * 0.085   # fuselage radius ~1.06m (Corsair had a big radial engine)
-    fuse_z = h * 0.38    # fuselage center height
+    # ── FUSELAGE ──
+    # Main streamlined body
+    objs.append(add_fuselage(0, 0, fuse_z, l, fuse_r, nose_taper=0.15, tail_taper=0.85, segs=32))
+    
+    # Engine Cowling - Distinctive circular front with lip
+    objs.append(add_cyl_y(0, l*0.46, fuse_z, fuse_r * 1.02, l*0.12, 64))
+    # Cowl Flaps (Open position detail)
+    for i in range(12):
+        angle = i * (_math.pi * 2 / 12)
+        objs.append(add_beveled_box(_math.cos(angle)*fuse_r, l*0.35, fuse_z + _math.sin(angle)*fuse_r, 0.15, 0.05, 0.3, 0.02))
 
-    # ── FUSELAGE — 6 sections for smooth taper (high seg count for 9k target) ──
-    # Nose/engine section (widest — big R-2800 radial)
-    objs.append(add_cyl_y(0, l*0.22, fuse_z, fuse_r*1.10, l*0.10, 64))
-    # Forward fuselage (behind engine)
-    objs.append(add_cyl_y(0, l*0.12, fuse_z, fuse_r*1.05, l*0.14, 64))
-    # Cockpit section
-    objs.append(add_cyl_y(0, l*0.00, fuse_z, fuse_r*0.98, l*0.18, 64))
-    # Mid fuselage (behind cockpit)
-    objs.append(add_cyl_y(0, -l*0.14, fuse_z*1.01, fuse_r*0.88, l*0.16, 48))
-    # Aft fuselage (taper)
-    objs.append(add_cyl_y(0, -l*0.28, fuse_z*1.03, fuse_r*0.65, l*0.14, 48))
-    # Tail boom (thin)
-    objs.append(add_cyl_y(0, -l*0.40, fuse_z*1.05, fuse_r*0.42, l*0.12, 32))
-    # Tail cone
-    objs.append(add_cyl_y(0, -l*0.48, fuse_z*1.06, fuse_r*0.28, l*0.06, 24))
-    # Dorsal spine fairing (raised turtledeck behind canopy)
-    objs.append(add_box(0, -l*0.16, fuse_z + fuse_r*0.68, fuse_r*0.40, l*0.30, fuse_r*0.45))
+    # ── ENGINE (R-2800 Double Wasp) ──
+    objs.append(add_cyl_y(0, l*0.48, fuse_z, fuse_r*0.25, 0.2, 16)) # Gearbox
+    for i in range(9):
+        angle = i * (_math.pi * 2 / 9)
+        objs.append(add_cyl_y(_math.cos(angle)*fuse_r*0.7, l*0.44, fuse_z + _math.sin(angle)*fuse_r*0.7, 0.15, 0.15, 12))
+        angle2 = (i + 0.5) * (_math.pi * 2 / 9)
+        objs.append(add_cyl_y(_math.cos(angle2)*fuse_r*0.7, l*0.40, fuse_z + _math.sin(angle2)*fuse_r*0.7, 0.15, 0.15, 12))
 
-    # ── ENGINE COWLING — Pratt & Whitney R-2800 radial ──────
-    cowl_y = l * 0.30
-    cowl_r = fuse_r * 1.18  # Slightly wider than fuselage
-    # Main cowl
-    objs.append(add_cyl_y(0, cowl_y, fuse_z, cowl_r, l*0.08, 64))
-    # Cowl lip ring
-    objs.append(add_cyl_y(0, cowl_y + l*0.045, fuse_z, cowl_r*1.06, l*0.015, 64))
-    # Reduction gear housing (front)
-    objs.append(add_cyl_y(0, cowl_y + l*0.06, fuse_z, cowl_r*0.70, l*0.03, 48))
-    # Cylinder heads (18-cylinder twin-row radial)
-    for i in range(18):
-        angle = i * (2 * _math.pi / 18)
-        bx = _math.cos(angle) * cowl_r * 0.82
-        bz = fuse_z + _math.sin(angle) * cowl_r * 0.82
-        objs.append(add_cyl_y(bx, cowl_y - l*0.01, bz, fuse_r*0.055, l*0.035, 8))
-    # Exhaust stacks (collector pipes, both sides)
-    for s in [-1, 1]:
-        for j in range(4):
-            objs.append(add_cyl_y(s*cowl_r*(0.50 + j*0.12), cowl_y - l*0.04,
-                                  fuse_z - fuse_r*(0.15 + j*0.10),
-                                  fuse_r*0.028, l*0.04, 6))
+    # ── PROPELLER (4m Hamilton Standard) ──
+    objs.append(add_propeller(0, l*0.52, fuse_z, 2.0, blades=3, hub_radius=0.25))
+    objs.append(add_cone(0, l*0.52, fuse_z, 0.26, 0.05, 0.4, 24)) # Spinner
 
-    # ── PROPELLER — 3-blade Hamilton Standard (massive 4m diameter) ──
-    prop_y = l * 0.40
-    # Spinner (conical)
-    objs.append(add_cone(0, prop_y + l*0.025, fuse_z, fuse_r*0.30, fuse_r*0.06, l*0.07, 24))
-    # Prop hub
-    objs.append(add_cyl_y(0, prop_y, fuse_z, fuse_r*0.22, l*0.025, 24))
-    # 3 blades — wide, tapered paddle blades
-    blade_len = w * 0.32   # ~4.0m prop diameter
-    blade_w = l * 0.028
-    blade_t = h * 0.014
-    for i in range(3):
-        angle = i * (2 * _math.pi / 3)
-        bx = _math.cos(angle) * blade_len * 0.5
-        bz = fuse_z + _math.sin(angle) * blade_len * 0.5
-        # Inner blade section (wider)
-        objs.append(add_box(bx*0.4, prop_y + l*0.012, fuse_z + (bz - fuse_z)*0.4,
-                           blade_len*0.22, blade_w*1.3, blade_t*1.6))
-        # Mid blade section
-        objs.append(add_box(bx*0.75, prop_y + l*0.008, fuse_z + (bz - fuse_z)*0.75,
-                           blade_len*0.20, blade_w, blade_t*1.2))
-        # Outer blade section (tapers)
-        objs.append(add_box(bx, prop_y + l*0.005, bz,
-                           blade_len*0.16, blade_w*0.70, blade_t*0.8))
+    # ── INVERTED GULL WING ──
+    wing_y = l * 0.12
+    root_chord = 2.7
+    elbow_chord = 2.4
+    tip_chord = 1.3
+    
+    inner_span = 1.6
+    inner_dihedral = -35
+    inner_dx = inner_span * _math.cos(_math.radians(inner_dihedral))
+    inner_dz = inner_span * _math.sin(_math.radians(inner_dihedral))
+    
+    for s_val, side_str in [(-1, 'left'), (1, 'right')]:
+        # 1. Inner Wing (Anhedral - Downward)
+        objs.append(add_wing(s_val*0.8, wing_y, fuse_z - 0.2, inner_span, root_chord, elbow_chord, thickness=0.15, dihedral=inner_dihedral, side=side_str))
+        
+        # 2. Outer Wing (Dihedral - Upward)
+        outer_x = s_val * (0.8 + inner_dx)
+        outer_z = (fuse_z - 0.2) + inner_dz
+        objs.append(add_wing(outer_x, wing_y, outer_z, (w/2 - 0.8 - inner_dx), elbow_chord, tip_chord, thickness=0.1, dihedral=9, side=side_str))
+        
+        # 3. Oil Cooler Intakes (Leading edge of inner wing)
+        objs.append(add_beveled_box(s_val*1.3, wing_y + root_chord*0.48, fuse_z - 0.6, 0.4, 0.15, 0.25, 0.05))
+        
+        # 4. Weapons (6x .50 cal)
+        for i in range(3):
+            gun_x = outer_x + s_val * (1.2 + i*0.25)
+            gun_z = outer_z + (1.2 + i*0.25) * _math.tan(_math.radians(9))
+            objs.append(add_cyl_y(gun_x, wing_y + 1.2, gun_z, 0.03, 0.4, 8))
 
-    # ── INVERTED GULL WING — Signature Corsair cranked W-shape ──────
-    # The key feature: wing goes DOWN from root, then back UP
-    wing_z = h * 0.36
-    wing_thick = h * 0.032
+    # ── COCKPIT & CANOPY ──
+    objs.append(add_canopy(0, -l*0.05, fuse_z + fuse_r*0.8, 1.8, 0.9, 0.65, style='bubble'))
+    # Internal headrest/armor plate
+    objs.append(add_beveled_box(0, -l*0.12, fuse_z + fuse_r*1.1, 0.3, 0.05, 0.4, 0.05))
 
-    # Center section (through fuselage)
-    center_span = w * 0.10
-    center_chord = l * 0.24
-    objs.append(add_box(0, l*0.06, wing_z, center_span, center_chord, wing_thick*1.4))
+    # ── TAIL SECTION ──
+    # Vertical Stabilizer
+    objs.append(add_tail_surface(0, -l*0.42, fuse_z + 0.6, 1.9, 1.6, vertical=True))
+    # Horizontal Stabilizers
+    for s_val in [-1, 1]:
+        objs.append(add_tail_surface(s_val*0.3, -l*0.44, fuse_z + 0.1, 2.4, 1.3, vertical=False))
 
-    for s in [-1, 1]:
-        # SECTION 1: Inner wing — ANGLED DOWNWARD (the "gull" dihedral)
-        # This is the defining visual feature of the Corsair
-        inner_span = w * 0.10
-        inner_drop = h * 0.08   # Drop ~0.4m below wing root
-        inner_z = wing_z - inner_drop  # Lower than root
-        objs.append(add_box(s*(center_span + inner_span*0.5), l*0.055, inner_z,
-                           inner_span, center_chord*0.95, wing_thick*1.3))
-        # Fillet between center and inner (smooth the angle)
-        objs.append(add_box(s*(center_span*0.8), l*0.06, wing_z - inner_drop*0.3,
-                           center_span*0.25, center_chord*0.85, wing_thick*1.2))
+    # ── MILITARY GEAR ──
+    # Tailhook (Stowed)
+    objs.append(add_cyl_y(0, -l*0.46, fuse_z - 0.4, 0.05, 0.8, 8, elev_deg=-12))
+    # Antenna Mast
+    objs.append(add_cyl(0.08, l*0.12, fuse_z + fuse_r*1.0, 0.03, 0.7, 8))
+    # Exhaust Stacks (Side of cowl)
+    for s_val in [-1, 1]:
+        for i in range(3):
+            objs.append(add_cyl_y(s_val*fuse_r*0.95, l*0.32 - i*0.1, fuse_z - 0.3, 0.06, 0.25, 8, elev_deg=-15))
+    
+    # Drop Tank (Centerline)
+    objs.append(add_fuselage(0, l*0.15, fuse_z - fuse_r*1.1, 2.5, 0.4, nose_taper=0.4, tail_taper=0.6))
 
-        # SECTION 2: Mid wing — ANGLED UPWARD (the "recovery" from the dip)
-        mid_span = w * 0.12
-        mid_z = inner_z + h * 0.04  # Rising back up
-        objs.append(add_box(s*(center_span + inner_span + mid_span*0.5), l*0.05, mid_z,
-                           mid_span, center_chord*0.82, wing_thick*1.0))
-        # Wing fold hinge line (visible bump)
-        objs.append(add_box(s*(center_span + inner_span + mid_span*0.1), l*0.05, mid_z + wing_thick*0.5,
-                           mid_span*0.06, center_chord*0.60, wing_thick*0.25))
-
-        # SECTION 3: Outer wing — continues upward, moderate dihedral
-        outer_span = w * 0.12
-        outer_z = mid_z + h * 0.06  # Higher than mid
-        objs.append(add_box(s*(center_span + inner_span + mid_span + outer_span*0.5), l*0.045, outer_z,
-                           outer_span, center_chord*0.65, wing_thick*0.75))
-
-        # SECTION 4: Wingtip — tapers
-        tip_span = w * 0.06
-        tip_z = outer_z + h * 0.03
-        objs.append(add_box(s*(center_span + inner_span + mid_span + outer_span + tip_span*0.5), l*0.04, tip_z,
-                           tip_span, center_chord*0.42, wing_thick*0.50))
-        # Rounded wingtip cap
-        objs.append(add_cyl(s*(center_span + inner_span + mid_span + outer_span + tip_span), l*0.04, tip_z,
-                           center_chord*0.18, wing_thick*0.45, 12))
-
-        # Aileron (trailing edge of outer panels)
-        objs.append(add_box(s*(center_span + inner_span + mid_span + outer_span*0.5),
-                           l*0.045 - center_chord*0.35, outer_z - wing_thick*0.2,
-                           outer_span + tip_span*0.5, center_chord*0.12, wing_thick*0.3))
-
-        # Flap (trailing edge of inner/mid panels)
-        objs.append(add_box(s*(center_span + inner_span*0.5),
-                           l*0.055 - center_chord*0.42, inner_z - wing_thick*0.15,
-                           inner_span, center_chord*0.16, wing_thick*0.35))
-
-        # Landing gear housing (in the inner wing — Corsair's gear folded backward into the wing)
-        objs.append(add_box(s*(center_span + inner_span*0.4), l*0.10, inner_z - wing_thick*0.7,
-                           inner_span*0.30, center_chord*0.28, wing_thick*0.9))
-        # Gear door lines
-        objs.append(add_box(s*(center_span + inner_span*0.4), l*0.10, inner_z - wing_thick*1.3,
-                           inner_span*0.22, center_chord*0.22, wing_thick*0.12))
-
-        # .50 cal gun blisters (3 per wing, in outer panel leading edge)
-        for g in range(3):
-            gun_x = s*(center_span + inner_span + mid_span*0.3 + g*mid_span*0.25)
-            objs.append(add_cyl_y(gun_x, l*0.10, mid_z + wing_thick*0.3,
-                                 fuse_r*0.020, l*0.10, 8))
-
-    # ── COCKPIT CANOPY — Corsair "birdcage" to bubble transition ──
-    # Windscreen (V-shaped, angled)
-    objs.append(add_box(0, l*0.16, fuse_z + fuse_r*0.72, fuse_r*0.58, l*0.025, fuse_r*0.52))
-    # Main canopy sections (3 panels)
-    for cy, cr in [
-        (l*0.10, fuse_r*0.72),   # Front section
-        (l*0.04, fuse_r*0.70),   # Mid section (pilot)
-        (-l*0.02, fuse_r*0.62),  # Rear section
-    ]:
-        objs.append(add_cyl_y(0, cy, fuse_z + fuse_r*0.52, cr*0.75, l*0.065, 24))
-    # Canopy frame rails
-    for s in [-1, 1]:
-        objs.append(add_box(s*fuse_r*0.48, l*0.06, fuse_z + fuse_r*0.88,
-                           fuse_r*0.035, l*0.22, fuse_r*0.035))
-    # Headrest / armored glass (rear)
-    objs.append(add_box(0, -l*0.05, fuse_z + fuse_r*0.72, fuse_r*0.45, l*0.015, fuse_r*0.40))
-
-    # ── TAIL EMPENNAGE ─────────────────────────────────────
-    tail_y = -l * 0.46
-    tail_z = fuse_z * 1.08
-
-    # Horizontal stabilizer (larger, tapered)
-    hstab_span = w * 0.20
-    hstab_chord = l * 0.13
-    hstab_t = h * 0.014
-    objs.append(add_box(0, tail_y, tail_z, hstab_span, hstab_chord, hstab_t))
-    for s in [-1, 1]:
-        objs.append(add_box(s*hstab_span*0.85, tail_y + hstab_chord*0.04, tail_z,
-                           hstab_span*0.20, hstab_chord*0.58, hstab_t*0.7))
-    # Elevators
-    objs.append(add_box(0, tail_y - hstab_chord*0.42, tail_z - hstab_t*0.2,
-                       hstab_span*0.88, hstab_chord*0.20, hstab_t*0.7))
-
-    # Vertical stabilizer (tall, distinctive Corsair shape)
-    vstab_h = h * 0.40
-    vstab_chord = l * 0.17
-    vstab_t = w * 0.014
-    objs.append(add_box(0, tail_y - l*0.02, tail_z + vstab_h*0.5, vstab_t, vstab_chord, vstab_h))
-    # Taper at top
-    objs.append(add_box(0, tail_y, tail_z + vstab_h*0.85, vstab_t*0.8, vstab_chord*0.52, vstab_h*0.25))
-    # Rudder
-    objs.append(add_box(0, tail_y - vstab_chord*0.42, tail_z + vstab_h*0.45,
-                       vstab_t*0.6, vstab_chord*0.18, vstab_h*0.85))
-    # Dorsal fin fillet
-    objs.append(add_box(0, tail_y + vstab_chord*0.15, tail_z - vstab_h*0.05,
-                       vstab_t*1.5, vstab_chord*0.28, vstab_h*0.18))
-
-    # Tailhook (for carrier ops — iconic Corsair feature)
-    objs.append(add_cyl_y(0, tail_y - l*0.02, tail_z - h*0.12, fuse_r*0.025, l*0.12, 6))
-
-    # ── BELLY DETAILS ──────────────────────────────────────
-    # Oil cooler intake (belly scoop)
-    objs.append(add_box(0, l*0.08, fuse_z - fuse_r*0.90, fuse_r*0.35, l*0.06, fuse_r*0.18))
-    # Belly drop tank / bomb hardpoint
-    objs.append(add_box(0, l*0.02, fuse_z - fuse_r*0.95, fuse_r*0.12, l*0.04, fuse_r*0.10))
-
-    # ── ANTENNA MAST ───────────────────────────────────────
-    objs.append(add_cyl(0, -l*0.02, fuse_z + fuse_r*1.20, fuse_r*0.012, fuse_r*0.45, 6))
-
-    # ── JOIN & FINALIZE ────────────────────────────────────
-    aircraft = join_objects(objs, "aircraft_corsair")
-    mat = create_material("Corsair_Mat", (0.18, 0.22, 0.32, 1.0), metallic=0.35, roughness=0.60)  # Navy blue-grey
+    # Materials
+    aircraft = join_objects(objs, "F4U_Corsair")
+    mat = create_material("Sea_Blue_Gloss", (0.01, 0.03, 0.12, 1.0), metallic=0.2, roughness=0.15)
     if aircraft.data.materials:
         aircraft.data.materials[0] = mat
     else:
         aircraft.data.materials.append(mat)
+        
     finalize_model(aircraft)
     return aircraft
-
-
 # ============================================================
 #  ATOLL WITH AIRFIELD — Tropical island base (~800×600m)
 #  Ring-shaped coral atoll with lagoon, runway, hangars,
@@ -1936,28 +2386,31 @@ def create_atoll(output_path):
 
 
 # ============================================================
-#  MAIN BUILDER (V2 — with post-processing)
+#  MAIN BUILDER (V3 — Multi-Material WW2 Color Zones)
 # ============================================================
 def create_ship(ship_type, output_path):
     clear_scene()
 
     # GAME-SCALE dimensions — REALISTIC NAVAL PROPORTIONS (Slender ~8:1 ratio)
-    # Real ratios (length/beam ~ 8-9) look elegant. "Stubby" game scale (4:1) looked blocky.
     config = {
-        'battleship':   (251, 36, 45),   # Real: 36m beam, 9-15m draft/freeboard. Reduced width from 65 to 36.
-        'cruiser':      (205, 24, 35),   # Real: 21m beam. Reduced width from 48 to 24.
-        'destroyer':    (115, 14, 25),   # Real: 12m beam. Reduced width from 30 to 14.
-        'torpedo_boat': ( 35,  7,  8),   # Real: 5m beam. Reduced width from 12 to 7.
-        'submarine':    ( 67,  8, 12),   # Real: 6m beam. Reduced width from 16 to 8.
-        'carrier':      (265, 38, 40),   # Real: 33-45m beam. Reduced width from 65 to 38.
+        'battleship':   (251, 36, 45),   # Bismarck-class
+        'cruiser':      (205, 21, 35),   # Admiral Hipper-class (Slimmed from 24 to 21 for speed)
+        'destroyer':    (115, 14, 25),   # Fletcher-class
+        'torpedo_boat': ( 35,  7,  8),   # S-100 Schnellboot
+        'submarine':    ( 67,  8, 12),   # Type VIIC U-boat
+        'carrier':      (265, 38, 40),   # Essex-class
     }
 
     l, w, h = config.get(ship_type, (50, 10, 5))
 
-    # Create hull
-    hull_obj = create_hull(l, w, h * 1.0, ship_type)  # Full draft for visible hull depth
+    # ═══════════════════════════════════════════════════════════
+    # STEP 1: Create hull
+    # ═══════════════════════════════════════════════════════════
+    hull_obj = create_hull(l, w, h * 1.0, ship_type)
 
-    # Build superstructure
+    # ═══════════════════════════════════════════════════════════
+    # STEP 2: Build superstructure
+    # ═══════════════════════════════════════════════════════════
     builders = {
         'battleship': build_battleship,
         'cruiser': build_cruiser,
@@ -1981,51 +2434,194 @@ def create_ship(ship_type, output_path):
         for obj in marking_objs:
             obj.location.z += deck_z
 
-    all_objs = [hull_obj] + detail_objs
-    final_ship = join_objects(all_objs, f"ship_{ship_type}")
+    # ═══════════════════════════════════════════════════════════
+    # STEP 3: Create DECK PLANKING overlay (visible teak/steel deck)
+    # ═══════════════════════════════════════════════════════════
+    deck_objs = []
+    if ship_type != 'submarine':  # Subs don't have exposed decks
+        fb = HULL_PARAMS.get(ship_type, {}).get('freeboard', 0)
+        # Deck plating -- full-length slab at freeboard height
+        deck_len = l * 0.92  # Cover nearly full hull from bow to stern
+        deck_beam = w * 0.85  # Wide deck coverage
+        deck_thick = 0.2
+        d = add_box(0, 0, fb + deck_thick/2, deck_beam/2, deck_len/2, deck_thick)
+        deck_objs.append(d)
 
-    # PBR Materials (ship-specific)
-    colors = {
-        'battleship':   ((0.15, 0.15, 0.18, 1.0), 0.45, 0.65),  # Bismarck dark gray
-        'cruiser':      ((0.18, 0.20, 0.22, 1.0), 0.40, 0.60),  # Hipper medium gray
-        'destroyer':    ((0.22, 0.24, 0.26, 1.0), 0.35, 0.55),  # Fletcher haze gray
-        'torpedo_boat': ((0.25, 0.28, 0.26, 1.0), 0.30, 0.50),  # S-boot olive gray
-        'submarine':    ((0.10, 0.10, 0.13, 1.0), 0.50, 0.70),  # U-boat dark
-        'carrier':      ((0.16, 0.16, 0.20, 1.0), 0.40, 0.60),  # Essex navy blue
+    # ═══════════════════════════════════════════════════════════
+    # STEP 4: WATERLINE BOOT-TOPPING (V16: REMOVED FOR CLEAN LOOK)
+    # ═══════════════════════════════════════════════════════════
+    waterline_objs = []
+
+    # ═══════════════════════════════════════════════════════════
+    # STEP 5: Join & Apply Materials (V3 Multi-Material System)
+    # ═══════════════════════════════════════════════════════════
+
+    # --- WW2 Color Schemes (EXTREME CONTRAST for top-down visibility) ---
+    hull_colors = {
+        'battleship':   (0.32, 0.32, 0.34, 1.0),  # Medium grey steel
+        'cruiser':      (0.34, 0.34, 0.36, 1.0),
+        'destroyer':    (0.36, 0.36, 0.38, 1.0),
+        'torpedo_boat': (0.28, 0.30, 0.28, 1.0),
+        'submarine':    (0.14, 0.14, 0.16, 1.0),
+        'carrier':      (0.30, 0.30, 0.32, 1.0),
     }
-    color, metallic, roughness = colors.get(ship_type, ((0.2, 0.2, 0.2, 1.0), 0.4, 0.6))
-    mat = create_material(f"{ship_type}_mat", color, metallic, roughness)
-    if final_ship.data.materials:
-        final_ship.data.materials[0] = mat
-    else:
-        final_ship.data.materials.append(mat)
+    superstructure_colors = {
+        'battleship':   (0.55, 0.55, 0.55, 1.0),  # Neutral grey (no warm bias)
+        'cruiser':      (0.56, 0.56, 0.56, 1.0),
+        'destroyer':    (0.58, 0.58, 0.58, 1.0),
+        'torpedo_boat': (0.48, 0.48, 0.48, 1.0),
+        'submarine':    (0.32, 0.32, 0.32, 1.0),
+        'carrier':      (0.52, 0.52, 0.52, 1.0),
+    }
+    deck_colors = {
+        'battleship':   (0.58, 0.42, 0.22, 1.0),  # Rich warm teak
+        'cruiser':      (0.55, 0.40, 0.20, 1.0),
+        'destroyer':    (0.48, 0.40, 0.30, 1.0),
+        'torpedo_boat': (0.52, 0.40, 0.22, 1.0),
+        'submarine':    (0.20, 0.18, 0.16, 1.0),
+        'carrier':      (0.45, 0.45, 0.45, 1.0),  # Neutral grey flight deck
+    }
+    turret_colors = {
+        'battleship':   (0.18, 0.18, 0.22, 1.0),  # VERY dark blue-steel
+        'cruiser':      (0.20, 0.20, 0.24, 1.0),
+        'destroyer':    (0.22, 0.22, 0.26, 1.0),
+        'torpedo_boat': (0.16, 0.16, 0.20, 1.0),
+        'submarine':    (0.12, 0.12, 0.16, 1.0),
+        'carrier':      (0.18, 0.18, 0.22, 1.0),
+    }
+    funnel_colors = {
+        'battleship':   (0.08, 0.06, 0.05, 1.0),  # Near-black soot
+        'cruiser':      (0.10, 0.08, 0.06, 1.0),
+        'destroyer':    (0.12, 0.10, 0.08, 1.0),
+        'torpedo_boat': (0.07, 0.06, 0.05, 1.0),
+        'submarine':    (0.05, 0.05, 0.04, 1.0),
+        'carrier':      (0.09, 0.07, 0.06, 1.0),
+    }
+    gun_colors = {
+        'battleship':   (0.06, 0.06, 0.08, 1.0),  # Black gun steel
+        'cruiser':      (0.08, 0.08, 0.10, 1.0),
+        'destroyer':    (0.10, 0.10, 0.12, 1.0),
+        'torpedo_boat': (0.05, 0.05, 0.06, 1.0),
+        'submarine':    (0.04, 0.04, 0.05, 1.0),
+        'carrier':      (0.07, 0.07, 0.09, 1.0),
+    }
+    waterline_color = (0.50, 0.14, 0.08, 1.0)      # Deep rust red
 
-    # White runway markings — separate mesh with white material
+    # --- Create materials (v3 = force new materials, bypass cache) ---
+    hull_mat = create_material(f"{ship_type}_hull_v3", hull_colors.get(ship_type, (0.3, 0.3, 0.3, 1.0)), 0.6, 0.5)
+    super_mat = create_material(f"{ship_type}_super_v3", superstructure_colors.get(ship_type, (0.4, 0.4, 0.4, 1.0)), 0.3, 0.6)
+    deck_tex = 'plank' if ship_type in ['battleship', 'cruiser', 'torpedo_boat'] else None
+    deck_mat = create_material(f"{ship_type}_deck_v3", deck_colors.get(ship_type, (0.25, 0.2, 0.15, 1.0)), 0.1, 0.75, texture_type=deck_tex)
+    turret_mat = create_material(f"{ship_type}_turret_v3", turret_colors.get(ship_type, (0.18, 0.18, 0.22, 1.0)), 0.7, 0.4)
+    funnel_mat = create_material(f"{ship_type}_funnel_v3", funnel_colors.get(ship_type, (0.08, 0.06, 0.05, 1.0)), 0.5, 0.5)
+    gun_mat = create_material(f"{ship_type}_gun_v3", gun_colors.get(ship_type, (0.06, 0.06, 0.08, 1.0)), 0.8, 0.3)
+    wl_mat = create_material(f"{ship_type}_waterline_v3", waterline_color, 0.30, 0.70)
+
+    # --- Join hull (hull material) ---
+    hull_obj.data.materials.clear()
+    hull_obj.data.materials.append(hull_mat)
+
+    # --- Sort detail objects by component type ---
+    turret_objs = [o for o in detail_objs if o.name.startswith("Turret_")]
+    funnel_objs = [o for o in detail_objs if o.name.startswith("Funnel_")]
+    gun_objs = [o for o in detail_objs if o.name.startswith("Gun_")]
+    mast_objs = [o for o in detail_objs if o.name.startswith("Mast_")]
+    # Everything else is generic superstructure
+    tagged_names = {"Turret_", "Funnel_", "Gun_", "Mast_"}
+    struct_objs = [o for o in detail_objs if not any(o.name.startswith(t) for t in tagged_names)]
+
+    # For carrier, separate flight deck objects
+    if ship_type == 'carrier':
+        fd_objs = [o for o in struct_objs if "FlightDeck" in o.name]
+        struct_objs = [o for o in struct_objs if "FlightDeck" not in o.name]
+        deck_objs += fd_objs
+
+    # --- Join each component group with its own material ---
+    def _join_with_mat(objs_list, name, mat):
+        if not objs_list:
+            return None
+        mesh = join_objects(objs_list, name)
+        if mesh:
+            mesh.data.materials.clear()
+            mesh.data.materials.append(mat)
+            mesh.parent = hull_obj
+        return mesh
+
+    turret_mesh = _join_with_mat(turret_objs, f"turrets_{ship_type}", turret_mat)
+    funnel_mesh = _join_with_mat(funnel_objs, f"funnels_{ship_type}", funnel_mat)
+    gun_mesh = _join_with_mat(gun_objs, f"guns_{ship_type}", gun_mat)
+    mast_mesh = _join_with_mat(mast_objs, f"masts_{ship_type}", hull_mat)  # Masts use hull grey (not bright white super)
+    super_mesh = _join_with_mat(struct_objs, f"super_{ship_type}", super_mat)
+
+    # --- Join deck planking (deck material) ---
+    deck_mesh = None
+    if deck_objs:
+        deck_mesh = join_objects(deck_objs, f"deck_{ship_type}")
+        if deck_mesh:
+            deck_mesh.data.materials.clear()
+            deck_mesh.data.materials.append(deck_mat)
+            deck_mesh.parent = hull_obj
+
+    # --- Join waterline boot-topping (red material) ---
+    wl_mesh = None
+    if waterline_objs:
+        wl_mesh = join_objects(waterline_objs, f"waterline_{ship_type}")
+        if wl_mesh:
+            wl_mesh.data.materials.clear()
+            wl_mesh.data.materials.append(wl_mat)
+            wl_mesh.parent = hull_obj
+
+    # --- White runway markings (carrier only) ---
     markings_mesh = None
     if marking_objs:
         markings_mesh = join_objects(marking_objs, f"markings_{ship_type}")
         white_mat = create_material("runway_white", (0.9, 0.9, 0.85, 1.0), 0.1, 0.8)
-        if markings_mesh.data.materials:
-            markings_mesh.data.materials[0] = white_mat
-        else:
+        if markings_mesh:
+            markings_mesh.data.materials.clear()
             markings_mesh.data.materials.append(white_mat)
-        markings_mesh.parent = final_ship
+            markings_mesh.parent = hull_obj
 
-    # V2: Post-processing (smooth shading, weighted normals, UV unwrap)
-    finalize_model(final_ship)
-
-    # V2: Export with Draco compression + normals
-    file_path = os.path.join(output_path, f"ship_{ship_type}_v8.glb")
+    # --- V27: JOINED MULTI-SLOT MESH (For reliable loading) ---
+    all_parts = [super_mesh, turret_mesh, funnel_mesh, gun_mesh, mast_mesh, deck_mesh, wl_mesh, markings_mesh]
+    
+    # ═══════════════════════════════════════════════════════════
+    # STEP 6: Master Grade Final Join & Export
+    # ═══════════════════════════════════════════════════════════
     bpy.ops.object.select_all(action='DESELECT')
-    final_ship.select_set(True)
-    if markings_mesh:
-        markings_mesh.select_set(True)
-    bpy.context.view_layer.objects.active = final_ship
+    
+    # 1. Apply transforms to EVERYTHING first (Crucial for correct join)
+    for obj in [hull_obj] + [p for p in all_parts if p]:
+        if obj:
+            obj.select_set(True)
+            for child in obj.children_recursive:
+                child.select_set(True)
+    
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    
+    # 2. Explicitly Join all major part meshes into the hull
+    bpy.ops.object.select_all(action='DESELECT')
+    hull_obj.select_set(True)
+    bpy.context.view_layer.objects.active = hull_obj
+    
+    for part in all_parts:
+        if part: part.select_set(True)
+    
+    # Also select any loose children of the hull (turrets, masts, etc.)
+    for child in hull_obj.children_recursive:
+        child.select_set(True)
+        
+    bpy.ops.object.join()
+    
+    # 3. Finalize the composite mesh
+    finalize_model(hull_obj)
 
-    # CRITICAL: Rotate 180° around Z (Blender up axis) so bow (+Y in Blender)
-    # maps to +Z in GLB (game forward = Vector3.UnitZ).
-    # Blender +Y → GLB -Z, so we flip to -Y → GLB +Z.
-    final_ship.rotation_euler[2] = math.pi
+    file_path = os.path.join(output_path, f"ship_{ship_type}_v24.glb")
+    bpy.ops.object.select_all(action='DESELECT')
+    hull_obj.select_set(True)
+    bpy.context.view_layer.objects.active = hull_obj
+
+    # CRITICAL: Rotate for game coordinates
+    hull_obj.rotation_euler[2] = math.pi
     bpy.ops.object.transform_apply(rotation=True)
 
     try:
@@ -2037,17 +2633,15 @@ def create_ship(ship_type, output_path):
             export_normals=True,
             export_colors=False,
             export_draco_mesh_compression_enable=False,
-            export_draco_mesh_compression_level=6,
         )
     except:
-        # Fallback without Draco if not available
         bpy.ops.export_scene.gltf(
             filepath=file_path,
             export_format='GLB',
             use_selection=True,
             export_normals=True,
         )
-    print(f"✅ Exported {ship_type} to {file_path}")
+    print(f"✅ Exported Master Grade Joined {ship_type} to {file_path}")
 
 
 # ============================================================

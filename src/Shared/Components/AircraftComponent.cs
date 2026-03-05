@@ -34,6 +34,8 @@ public struct AircraftComponent
     public bool IsFighter;        // true = Corsair air-to-air fighter (no bombs)
     public bool IsScout;          // true = PBY Catalina long-range scout patrol
     public Vector3 HomeBasePos;   // Atoll position for land-based RTB
+    public float Fuel;            // Fuel remaining (0-100%)
+    public int BombsRemaining;    // Bombs/torpedoes left
 
     public AircraftComponent(int carrierEntityId, int fleetId, FactionType faction, Vector3 carrierPos, Vector3 launchDir = default, bool isTorpedoBomber = false)
     {
@@ -54,6 +56,8 @@ public struct AircraftComponent
         HomeBasePos = carrierPos;
         LaunchDir = launchDir == default ? Vector3.UnitZ : Vector3.Normalize(launchDir);
         LaunchTimer = 0;
+        Fuel = 100.0f;
+        BombsRemaining = isTorpedoBomber ? 2 : 3;
     }
 
     /// <summary>Fighter constructor — Corsair land-based from atoll</summary>
@@ -76,7 +80,9 @@ public struct AircraftComponent
             CarrierLastPos = homeBase,
             HomeBasePos = homeBase,
             LaunchDir = Vector3.UnitZ,
-            LaunchTimer = 0
+            LaunchTimer = 0,
+            Fuel = 100.0f,
+            BombsRemaining = 0
         };
     }
 
@@ -101,7 +107,9 @@ public struct AircraftComponent
             CarrierLastPos = launchPos,
             HomeBasePos = launchPos,
             LaunchDir = Vector3.UnitZ,
-            LaunchTimer = 0
+            LaunchTimer = 0,
+            Fuel = 100.0f,
+            BombsRemaining = 0
         };
     }
 }

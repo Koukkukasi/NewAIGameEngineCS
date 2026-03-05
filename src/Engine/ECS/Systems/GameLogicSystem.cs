@@ -49,8 +49,6 @@ public class GameLogicSystem : ISystem
     private QueryDescription _voidCrystalQuery = new QueryDescription().WithAll<Transform, VoidCrystal, Health>(); // 🔮
     private static Action? _resetHandler; // Static to survive re-instantiation 🛡️
 
-    // --- AI TRAINING SERVER HOOK 🧠🔌 ---
-    // private TrainingServer _trainingServer; // REMOVED: Port Conflict with NetworkManager 🛡️
     private Dictionary<int, AICommand> _aiInputs = new();
 
     public GameLogicSystem(World world, IInputContext input, PhysicsSystem physics, AudioService audio)
@@ -60,8 +58,6 @@ public class GameLogicSystem : ISystem
         _physics = physics;
         _audio = audio;
         
-        // Start the Training Server on Port 5005
-        // _trainingServer = new TrainingServer(5005); // DISABLED: Redundant
 
         // --- ROUND RESET HOOK via EventBus 🛡️🔄 ---
         Engine.Core.EventBus.Subscribe<Engine.Core.RoundResetEvent>(OnRoundReset);
@@ -178,7 +174,7 @@ public class GameLogicSystem : ISystem
                  if (p.DamageBoostTimer <= 0 && oldTimer > 0)
                      Console.WriteLine($"[Buff] ❌ Player {p.PlayerId} DAMAGE BOOST EXPIRED! ⚔️");
              }
-             if (p.InvulnerabilityTimer > 0) 
+              if (p.InvulnerabilityTimer > 0) 
              {
                  float oldTimer = p.InvulnerabilityTimer;
                  p.InvulnerabilityTimer -= dt;
@@ -186,8 +182,191 @@ public class GameLogicSystem : ISystem
                      Console.WriteLine($"[Buff] ❌ Player {p.PlayerId} INVULNERABILITY EXPIRED! 🛡️");
              }
              
+             // 🛡️ Feature #24: SHIELD REGEN — slowly recharges out of combat!
+             if (p.ShieldMax > 0 && p.ShieldCurrent < p.ShieldMax)
+             {
+                 p.ShieldCurrent = Math.Min(p.ShieldMax, p.ShieldCurrent + 2.0f * dt); // 2 HP/sec
+             }
+             
              if (p.DashTimer > 0) p.DashTimer -= dt;
+             
+             // 🔥 SKILL COOLDOWNS
+             if (p.SkillFlameBurstCD > 0) p.SkillFlameBurstCD -= dt;
+             if (p.SkillHealPulseCD > 0) p.SkillHealPulseCD -= dt;
+             if (p.SkillChainLightCD > 0) p.SkillChainLightCD -= dt;
+             
+             // 🔥 KILL COMBO TIMER
+             if (p.ComboTimer > 0)
+             {
+                 p.ComboTimer -= dt;
+                 if (p.ComboTimer <= 0)
+                 {
+                     p.ComboKills = 0;
+                     p.ComboMultiplier = 1.0f;
+                 }
+             }
         });
+        
+        // ⚡ ACTIVE SKILLS — Deferred pattern (collect actions, apply after query)
+        var deferredCreates = new List<Action>();
+        var deferredDamage = new List<(Entity target, float damage)>();
+        var deferredHeals = new List<(Entity target, float amount)>();
+        
+        _world.Query(new QueryDescription().WithAll<Player, Transform, Health>(), (Entity pEnt, ref Player p, ref Transform t, ref Health h) =>
+        {
+            if (h.IsDead) return;
+            Vector3 pPos = t.Position;
+            
+            // 🔥 FLAME BURST — AoE explosion when 3+ enemies nearby (8s CD)
+            if (p.SkillFlameBurstCD <= 0)
+            {
+                int nearbyEnemies = 0;
+                _world.Query(new QueryDescription().WithAll<Enemy, Transform, Health>(), 
+                    (ref Enemy e, ref Transform et, ref Health eh) =>
+                {
+                    if (!eh.IsDead && Vector3.DistanceSquared(pPos, et.Position) < 25.0f * 25.0f)
+                        nearbyEnemies++;
+                });
+                
+                if (nearbyEnemies >= 3)
+                {
+                    p.SkillFlameBurstCD = 8.0f;
+                    // Collect damage (applied after query)
+                    _world.Query(new QueryDescription().WithAll<Enemy, Transform, Health>(), 
+                        (Entity eEnt, ref Enemy e, ref Transform et, ref Health eh) =>
+                    {
+                        if (eh.IsDead) return;
+                        float dist = Vector3.Distance(pPos, et.Position);
+                        if (dist < 25.0f)
+                        {
+                            float dmg = 80.0f * (1.0f - dist / 25.0f);
+                            eh.Current -= dmg; // Direct damage is safe (no structural change)
+                            Vector3 ePos = et.Position;
+                            deferredCreates.Add(() => _world.Create(
+                                new Transform(ePos + Vector3.UnitY * 2.5f),
+                                new FloatingText($"🔥-{(int)dmg}", ePos + Vector3.UnitY * 2.5f, new Vector4(1, 0.5f, 0, 1), 1.3f),
+                                new Floating(ePos.Y + 2.5f, 0.4f, 1.0f, 0.4f)
+                            ));
+                        }
+                    });
+                    Vector3 burstPos = pPos;
+                    deferredCreates.Add(() => {
+                        _world.Create(new Transform(burstPos) { Scale = new Vector3(8.0f) },
+                            new MeshRenderer("sphere") { Color = new Vector4(1, 0.4f, 0, 0.6f) },
+                            new Particle(Vector3.UnitY * 2f, new Vector4(1, 0.4f, 0, 0), 0.5f, 0), new Lifetime(0.5f));
+                        _world.Create(new Transform(burstPos + Vector3.UnitY * 4.0f),
+                            new FloatingText("🔥 FLAME BURST!", burstPos + Vector3.UnitY * 4.0f, new Vector4(1, 0.6f, 0, 1), 2.0f),
+                            new Floating(burstPos.Y + 4.0f, 0.5f, 1.5f, 0.5f));
+                    });
+                }
+            }
+            
+            // 💚 HEAL PULSE — self + nearby ally heal when HP < 60% (12s CD)
+            if (p.SkillHealPulseCD <= 0 && h.Current < h.Max * 0.6f)
+            {
+                p.SkillHealPulseCD = 12.0f;
+                float healAmt = 40.0f;
+                h.Current = Math.Min(h.Current + healAmt, h.Max);
+                
+                _world.Query(new QueryDescription().WithAll<Player, Transform, Health>(), 
+                    (Entity ally, ref Player ap, ref Transform at, ref Health ah) =>
+                {
+                    if (ally.Id == pEnt.Id || ah.IsDead) return;
+                    if (Vector3.DistanceSquared(pPos, at.Position) < 20.0f * 20.0f)
+                    {
+                        ah.Current = Math.Min(ah.Current + healAmt * 0.5f, ah.Max);
+                        Vector3 aPos = at.Position;
+                        deferredCreates.Add(() => _world.Create(
+                            new Transform(aPos + Vector3.UnitY * 3.0f),
+                            new FloatingText($"💚+{(int)(healAmt * 0.5f)}", aPos + Vector3.UnitY * 3.0f, new Vector4(0.3f, 1, 0.5f, 1), 1.2f),
+                            new Floating(aPos.Y + 3.0f, 0.3f, 1.0f, 0.3f)
+                        ));
+                    }
+                });
+                Vector3 healPos = t.Position;
+                deferredCreates.Add(() => {
+                    _world.Create(new Transform(healPos + Vector3.UnitY * 4.0f),
+                        new FloatingText($"💚 HEAL +{(int)healAmt}", healPos + Vector3.UnitY * 4.0f, new Vector4(0.3f, 1, 0.5f, 1), 2.0f),
+                        new Floating(healPos.Y + 4.0f, 0.5f, 1.5f, 0.5f));
+                    _world.Create(new Transform(healPos) { Scale = new Vector3(5.0f) },
+                        new MeshRenderer("sphere") { Color = new Vector4(0.2f, 1, 0.4f, 0.5f) },
+                        new Particle(Vector3.UnitY * 1f, new Vector4(0.2f, 1, 0.4f, 0), 0.4f, 0), new Lifetime(0.4f));
+                });
+            }
+            
+            // ⚡ CHAIN LIGHTNING — bounces to 3 enemies (10s CD)
+            if (p.SkillChainLightCD <= 0)
+            {
+                Entity firstTarget = Entity.Null;
+                float bestDist = 30.0f * 30.0f;
+                _world.Query(new QueryDescription().WithAll<Enemy, Transform, Health>(), 
+                    (Entity eEnt, ref Enemy e, ref Transform et, ref Health eh) =>
+                {
+                    if (eh.IsDead) return;
+                    float d = Vector3.DistanceSquared(pPos, et.Position);
+                    // 🧠 BRAIN: Elites get 3x priority for chain lightning!
+                    if (e.IsElite) d *= 0.33f; // Effectively shortens distance = higher priority
+                    if (d < bestDist) { bestDist = d; firstTarget = eEnt; }
+                });
+                
+                if (firstTarget != Entity.Null && _world.IsAlive(firstTarget))
+                {
+                    p.SkillChainLightCD = 10.0f;
+                    float lightDmg = 60.0f;
+                    ref var th = ref _world.Get<Health>(firstTarget);
+                    ref var tt2 = ref _world.Get<Transform>(firstTarget);
+                    th.Current -= lightDmg;
+                    Vector3 t1Pos = tt2.Position;
+                    deferredCreates.Add(() => _world.Create(
+                        new Transform(t1Pos + Vector3.UnitY * 2.5f),
+                        new FloatingText($"⚡-{(int)lightDmg}", t1Pos + Vector3.UnitY * 2.5f, new Vector4(0.5f, 0.8f, 1, 1), 1.5f),
+                        new Floating(t1Pos.Y + 2.5f, 0.4f, 1.0f, 0.4f)
+                    ));
+                    
+                    Vector3 lastPos = tt2.Position;
+                    var usedIds = new HashSet<int> { firstTarget.Id };
+                    for (int bounce = 0; bounce < 2; bounce++)
+                    {
+                        Entity nextTarget = Entity.Null;
+                        float nextBest = 20.0f * 20.0f;
+                        Vector3 searchPos = lastPos;
+                        _world.Query(new QueryDescription().WithAll<Enemy, Transform, Health>(), 
+                            (Entity eEnt, ref Enemy e, ref Transform et, ref Health eh) =>
+                        {
+                            if (eh.IsDead || usedIds.Contains(eEnt.Id)) return;
+                            float d = Vector3.DistanceSquared(searchPos, et.Position);
+                            if (d < nextBest) { nextBest = d; nextTarget = eEnt; }
+                        });
+                        if (nextTarget != Entity.Null && _world.IsAlive(nextTarget))
+                        {
+                            usedIds.Add(nextTarget.Id);
+                            float bounceDmg = lightDmg * (0.6f - bounce * 0.1f);
+                            ref var bh = ref _world.Get<Health>(nextTarget);
+                            ref var bt = ref _world.Get<Transform>(nextTarget);
+                            bh.Current -= bounceDmg;
+                            lastPos = bt.Position;
+                            Vector3 bPos = bt.Position;
+                            int dmgVal = (int)bounceDmg;
+                            deferredCreates.Add(() => _world.Create(
+                                new Transform(bPos + Vector3.UnitY * 2.5f),
+                                new FloatingText($"⚡-{dmgVal}", bPos + Vector3.UnitY * 2.5f, new Vector4(0.5f, 0.8f, 1, 1), 1.2f),
+                                new Floating(bPos.Y + 2.5f, 0.4f, 1.0f, 0.4f)
+                            ));
+                        }
+                    }
+                    Vector3 lightPos = pPos;
+                    deferredCreates.Add(() => _world.Create(
+                        new Transform(lightPos + Vector3.UnitY * 4.0f),
+                        new FloatingText("⚡ CHAIN LIGHTNING!", lightPos + Vector3.UnitY * 4.0f, new Vector4(0.5f, 0.8f, 1, 1), 2.0f),
+                        new Floating(lightPos.Y + 4.0f, 0.5f, 1.5f, 0.5f)
+                    ));
+                }
+            }
+        });
+        
+        // Apply all deferred entity creations AFTER queries complete ✅
+        foreach (var action in deferredCreates) action();
+
 
         // 🎁🎁🎁 BUFF PARTICLE AURA - Spawn particles around buffed players! 🎁🎁🎁
         _world.Query(new QueryDescription().WithAll<Player, Transform>(), (Entity pEnt, ref Player p, ref Transform t) =>
@@ -298,8 +477,10 @@ public class GameLogicSystem : ISystem
             _aiInputs[netCmd.ClientId] = netCmd.Command;
         }
 
-        // --- 1. STATE CAPTURE & RESCUE ---
+        // --- 1. STATE CAPTURE & RESCUE (RPG only — Maritime has its own waterline/position logic) ---
         var players = new List<Vector3>();
+        if (GameEngine.Instance == null || !GameEngine.Instance.IsMaritimeMode)
+        {
         _world.Query(in _playerQuery, (ref Transform tp) => { players.Add(tp.Position); });
 
         _world.Query(in _allDynamicQuery, (Entity e, ref Transform gt, ref RigidBody grb) =>
@@ -333,12 +514,19 @@ public class GameLogicSystem : ISystem
                 {
                     string cause = gt.Position.Y < -15.0f ? "Void Fall" : "OOB Escape";
                     Console.WriteLine($"[Game] 🛰️ RESCUE TRIGGERED ({cause}) at {gt.Position} for Entity {e.Id}. Stat reset: NO.");
-                    Vector3 safeSpot = Engine.Services.MapCreator.GetNearestSafeSpot(gt.Position);
-                    gt.Position = new Vector3(safeSpot.X, 2.0f, safeSpot.Z);
-                    gt.Rotation = Quaternion.Identity; // Reset rotation 🛡️
+                    
+                    // 🏠 Enemies go back to spawn, players go to safe spot
+                    Vector3 rescueTarget;
+                    if (_world.Has<Enemy>(e) && _world.Has<AIPath>(e))
+                        rescueTarget = _world.Get<AIPath>(e).SpawnPosition;
+                    else
+                        rescueTarget = Engine.Services.MapCreator.GetNearestSafeSpot(gt.Position);
+                    
+                    gt.Position = new Vector3(rescueTarget.X, 2.0f, rescueTarget.Z);
+                    gt.Rotation = Quaternion.Identity;
                     _physics.SetPose(grb.Handle, gt.Position, gt.Rotation);
                     _physics.SetLinearVelocity(grb.Handle, Vector3.Zero); 
-                    _physics.SetAngularVelocity(grb.Handle, Vector3.Zero); // Stop any spinning 🛡️🌀
+                    _physics.SetAngularVelocity(grb.Handle, Vector3.Zero);
                 }
 
                 // Soft Boundary Repulsion (Keep for subtle bounce) — only when dungeon map exists
@@ -365,6 +553,7 @@ public class GameLogicSystem : ISystem
                 }
             }
         });
+        } // end !IsMaritimeMode
 
         // Manual Rescue
         if (keyboard.IsKeyPressed(Key.R))
@@ -378,6 +567,14 @@ public class GameLogicSystem : ISystem
                     _physics.SetLinearVelocity(rb.Handle, Vector3.Zero); 
                     _physics.SetAngularVelocity(rb.Handle, Vector3.Zero);
                 }
+            });
+        }
+        
+        // 📦 INVENTORY TOGGLE (I key)
+        if (keyboard.IsKeyPressed(Key.I))
+        {
+            _world.Query(new QueryDescription().WithAll<Player>(), (ref Player p) => {
+                p.ShowInventory = !p.ShowInventory;
             });
         }
 
@@ -1245,63 +1442,24 @@ public class GameLogicSystem : ISystem
              _world.Destroy(e);
         }
 
-        // 5.3 WIN CONDITION: Open Exit if Side Goals OR Crystals Cleared 🏁
-        // If we have crystals, they take priority? Or both?
-        // Let's make Crystals MANDATORY if they exist.
-        // But map only spawns them if configured.
-        bool objectiveComplete = (goalsTriggered > 0) || (crystalsDestroyed > 0);
-        
-        if (objectiveComplete && (GameEngine.Instance == null || !GameEngine.Instance.DisableAutoRespawn))
+        // 5.3 Side goals give XP but do NOT unlock exit anymore.
+        // Exit unlocking is handled EXCLUSIVELY by QuestSystem (main quest completion).
+        if (goalsTriggered > 0)
         {
-            _world.Query(in _exitQuery, (Entity exitEnt, ref ExitPoint ep, ref MeshRenderer mr) =>
-            {
-                ep.ActivatedGoals += goalsTriggered;
-                if (ep.ActivatedGoals >= ep.RequiredGoals)
-                {
-                    ep.IsActive = true;
-                    mr.Color = new Vector4(1.0f, 0.84f, 0.0f, 1.0f); // Turn GOLDEN 🏆✨
-                    Console.WriteLine(">>> 🏛️ EXIT POINT UNLOCKED! GO TO CENTER! 🏆 <<<");
-                }
-            });
+            Console.WriteLine($"[SideGoal] {goalsTriggered} side goal(s) completed! +XP bonus.");
         }
 
-        // --- 5.2 DIAMOND COLLECTION & ANIMATION (Gated for Maritime) ---
+        // --- 5.2 DIAMOND ANIMATION (Gated for Maritime) ---
+        // Collection handled by PickupSystem.cs 💎
         if (GameEngine.Instance == null || !GameEngine.Instance.DisableAutoRespawn)
         {
-            var diamondsList = new List<(Entity Ent, Vector3 Pos, float Val)>();
             _world.Query(in _diamondQuery, (Entity e, ref Transform t, ref Diamond d) => {
-                 t.Rotation *= Quaternion.CreateFromYawPitchRoll(dt * 2.0f, dt * 2.0f, 0); // Animate here
-                 diamondsList.Add((e, t.Position, d.Value));
+                 t.Rotation *= Quaternion.CreateFromYawPitchRoll(dt * 2.0f, dt * 2.0f, 0); // Keep them spinning! 💎✨
             });
-
-            var diamondsToKill = new List<Entity>();
-            
-            _world.Query(in _playerQuery, (Entity pEnt, ref Player p, ref Transform tp) =>
-            {
-                for (int i = diamondsList.Count - 1; i >= 0; i--)
-                {
-                    var d = diamondsList[i];
-                    if (diamondsToKill.Contains(d.Ent)) continue; // Already picked
-
-                    if (Vector3.Distance(tp.Position, d.Pos) < 6.0f)
-                    {
-                        p.LastReward += d.Val;
-                        p.CumulativeReward += d.Val;
-                        p.DisplayReward += d.Val;
-                        p.DiamondsCollected++;
-                        ProgressionSystem.AwardXP(_world, pEnt, d.Val * 0.5f);
-                        
-                        _audio.PlaySound("checkpoint", volume: 0.5f, position: d.Pos);
-                        diamondsToKill.Add(d.Ent);
-                    }
-                }
-            });
-            
-            foreach(var e in diamondsToKill) _world.Destroy(e);
         }
 
         // --- 5. EXIT POINT DETECTION 🏁✨ ---
-        // Refactored to avoid nested query 🛡️
+        // Co-op: Either player reaching exit advances BOTH to next floor
         var activeExits = new List<(Entity Ent, Vector3 Pos)>();
         _world.Query(in _exitQuery, (Entity e, ref Transform t, ref ExitPoint ep) => {
             if (ep.IsActive) activeExits.Add((e, t.Position));
@@ -1312,26 +1470,37 @@ public class GameLogicSystem : ISystem
             bool exitTriggered = false;
             Vector3 exitPos = exit.Pos;
             
+            // Check if ANY player is near the exit
             _world.Query(in _playerQuery, (Entity pEnt, ref Player p, ref Transform tp) =>
             {
-                if (exitTriggered) return; // Only one winner trigger per frame per exit
-
+                if (exitTriggered) return;
                 float dist = Vector3.Distance(new Vector3(tp.Position.X, 0, tp.Position.Z), new Vector3(exitPos.X, 0, exitPos.Z));
-                if (dist < 8.0f) // Within trigger range
+                if (dist < 8.0f)
                 {
-                     Console.WriteLine(">>> 🏆 EXIT REACHED! VICTORY! 🏆 <<<");
-                     p.LastReward += 1000.0f;
-                     p.CumulativeReward += 1000.0f;
-                     Console.WriteLine($"[Victory] Player {p.Name} reached the exit!");
+                     Console.WriteLine($">>> 🏆 EXIT REACHED by {p.Name}! BOTH PLAYERS ADVANCE! 🏆 <<<");
                      exitTriggered = true;
                 }
             });
 
             if (exitTriggered)
             {
+                // Reward ALL players (co-op bonus)
+                _world.Query(in _playerQuery, (Entity pEnt, ref Player p) =>
+                {
+                    p.LastReward += 1000.0f;
+                    p.CumulativeReward += 1000.0f;
+                    Console.WriteLine($"[Co-op] Player {p.Name} gets floor completion bonus! 🏆");
+                });
+                
+                // Increment dungeon depth and trigger floor transition
+                GameStateSystem.DungeonDepth++;
+                GameStateSystem.IsFloorTransition = true;
+                GameStateSystem.FloorTransitionTimer = 3.0f;
+                Console.WriteLine($"[DUNGEON] Descending to Floor {GameStateSystem.DungeonDepth}...");
+                
                 if (GameEngine.Instance != null) GameEngine.Instance.TriggerReset();
                 
-                // Deactivate the exit using direct access instead of nested query 🛡️
+                // Deactivate the exit
                 if (_world.IsAlive(exit.Ent) && _world.Has<ExitPoint>(exit.Ent))
                 {
                     ref var ep = ref _world.Get<ExitPoint>(exit.Ent);
@@ -1461,6 +1630,9 @@ public class GameLogicSystem : ISystem
                     );
                 }
                 Console.WriteLine($"[Chest] 🎆 Spawned 30 particles at {chestPos} (Color: {pColor})");
+                // 🧠 AI BRAIN SIGNAL: Reward for looting! Teaches brain to seek chests
+                p.LastReward += 50.0f; // Significant reward so brain learns to loot!
+                p.CumulativeReward += 50.0f;
                 switch (rewardType)
                 {
                     case ChestRewardType.Health:
@@ -1631,48 +1803,47 @@ public class GameLogicSystem : ISystem
                     }
                     
                     
-                    // --- IMPROVED ANTI-STUCK LOGIC 🛡️🚨 ---
-                    // Increment stuck timer if we aren't moving significantly
+                    // --- POSITION-BASED ANTI-STUCK 🛡️🚨 ---
+                    // Track actual position change instead of velocity (wall bouncing fools velocity checks)
                     if (_physics.BodyExists(grb.Handle))
                     {
-                        var vel = _physics.GetLinearVelocity(grb.Handle);
-                        float velMag = new Vector2(vel.X, vel.Z).Length();
+                        float posDelta = Vector2.Distance(
+                            new Vector2(gt.Position.X, gt.Position.Z),
+                            new Vector2(path.LastSavedPosition.X, path.LastSavedPosition.Z));
                         
-                        // If we are intended to move but velocity is near-zero
-                        // OR if we have a target but NO PATH nodes (pathfinding fail/blocked) 🚨
-                        bool isActuallyStuck = (dir.LengthSquared() > 0.1f && velMag < 1.5f) || (hasTarget && (path.Nodes == null || path.Nodes.Count == 0));
-
-                        if (isActuallyStuck)
+                        path.StuckTimer += dt;
+                        
+                        // Every 0.5 seconds, check if we actually moved
+                        if (path.StuckTimer > 0.5f)
                         {
-                            path.StuckTimer += 0.016f;
+                            bool wantsToMove = dir.LengthSquared() > 0.1f || hasTarget;
+                            bool hasntMoved = posDelta < 2.0f; // Less than 2 units in 0.5s = stuck
                             
-                            // MICRO-JITTER: Add small random force to escape geometry 🎲
-                            if (path.StuckTimer > 0.1f && path.StuckTimer < 0.25f)
+                            if (wantsToMove && hasntMoved && _world.Has<Enemy>(e)) // Only rescue ENEMIES, not players!
+                            {
+                                // 🏠 NO TELEPORT! Just recalculate path back to spawn room
+                                path.CurrentNodeIndex = path.Nodes?.Count ?? 0;
+                                path.TargetPosition = path.SpawnPosition; // Head back to spawn room
+                                path.NeedsRecalculation = true;
+                                // NO teleport — enemies stay where they are and walk back
+                            }
+                            
+                            // Reset timer and save current position
+                            path.StuckTimer = 0;
+                            path.LastSavedPosition = gt.Position;
+                        }
+                        
+                        // Constant micro-jitter when trying to move but blocked
+                        if (dir.LengthSquared() > 0.1f)
+                        {
+                            var vel = _physics.GetLinearVelocity(grb.Handle);
+                            float velMag = new Vector2(vel.X, vel.Z).Length();
+                            if (velMag < 2.0f)
                             {
                                 float jitterAngle = (float)(Random.Shared.NextDouble() * Math.PI * 2);
-                                Vector3 jitter = new Vector3(MathF.Cos(jitterAngle), 0, MathF.Sin(jitterAngle)) * 20.0f; // STRONGER jitter!
+                                Vector3 jitter = new Vector3(MathF.Cos(jitterAngle), 0, MathF.Sin(jitterAngle)) * 30.0f;
                                 _physics.ApplyImpulse(grb.Handle, jitter);
                             }
-                        }
-                        else
-                            path.StuckTimer = Math.Max(0, path.StuckTimer - 0.08f); // Decay faster
-                            
-                        // HARD RESCUE: Teleport player when truly stuck! 🚨🛡️
-                        if (path.StuckTimer > 0.25f) // ULTRA-FAST rescue! 🚀
-                        {
-                            float angle = (float)(Random.Shared.NextDouble() * Math.PI * 2);
-                            Vector3 teleportDir = new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle));
-                            
-                            // Try to find a clear spot
-                            Vector3 rescuePos = Engine.Services.MapCreator.GetNearestSafeSpot(gt.Position + teleportDir * 12f);
-                            gt.Position = new Vector3(rescuePos.X, 2.1f, rescuePos.Z); // Sync height 🛡️
-                            _physics.SetPose(grb.Handle, gt.Position, gt.Rotation);
-                            _physics.SetLinearVelocity(grb.Handle, Vector3.Zero);
-                            
-                            path.StuckTimer = 0;
-                            path.CurrentNodeIndex = path.Nodes?.Count ?? 0; // Force path recalculation
-                            path.TargetPosition = Vector3.Zero; // Clear current target to pick new one
-                            Console.WriteLine($"[Anti-Stuck] HARD RESCUE teleport for Entity {e.Id} to {gt.Position}! 🚨");
                         }
                     }
 

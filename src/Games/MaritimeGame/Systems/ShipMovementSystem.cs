@@ -21,16 +21,24 @@ namespace MaritimeGame.Systems
         private const float MAP_MARGIN = 200.0f;
         private Random _rnd = new Random();
         private float _totalTime = 0;
+        private System.Collections.Generic.List<(int id, Vector3 pos, float mass, BepuPhysics.BodyHandle handle, int fleetId)> _shipPositions = new(); // Cached — no GC
+
+        private readonly QueryDescription _moveQuery;
+        private readonly QueryDescription _rammingQuery;
+        private readonly QueryDescription _rammingDmgQuery;
 
         public ShipMovementSystem(World world, PhysicsSystem physics)
         {
             _world = world;
             _physics = physics;
+            _moveQuery = new QueryDescription().WithAll<ShipComponent, Transform, RigidBody>();
+            _rammingQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            _rammingDmgQuery = new QueryDescription().WithAll<ShipComponent, Health>();
         }
 
         public void Update(float dt)
         {
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, RigidBody>();
+            var query = _moveQuery;
             _totalTime += dt;
             
             float mapWidth = MapCreator.Width * MapCreator.TileSize;
@@ -41,54 +49,35 @@ namespace MaritimeGame.Systems
             float maxZ = mapHeight - MAP_MARGIN;
 
             // === ANTI-COLLISION: Collect all ship positions first ===
-            const float MIN_SEPARATION = 400.0f;  // Ships must stay 400m apart (was 150)
-            const float HARD_PUSH_DIST = 80.0f;   // Below this, teleport apart
-            const float REPULSION_FORCE = 5000000.0f; // Very strong push-apart force (was 500K)
-            var shipPositions = new System.Collections.Generic.List<(int id, Vector3 pos, float mass, BepuPhysics.BodyHandle handle, int fleetId)>();
+            const float MIN_SEPARATION = 600.0f;  // Ships must stay 600m apart — user tuned
+            const float HARD_PUSH_DIST = 60.0f;   // Below this, push apart directly
+            const float REPULSION_FORCE = 2000000.0f; // 2M — reduced from 10M to stop fighting formation
+            _shipPositions.Clear(); // Cached list — no per-frame allocation
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref RigidBody rb) =>
             {
                 if (!rb.IsCreated || ship.IsSinking) return;
-                shipPositions.Add((e.Id, t.Position, rb.Mass, rb.Handle, ship.FleetId));
+                if (ship.Type == ShipType.Submarine) return;
+                _shipPositions.Add((e.Id, t.Position, rb.Mass, rb.Handle, ship.FleetId));
             });
 
-            // Apply repulsion forces between nearby ships
-            for (int i = 0; i < shipPositions.Count; i++)
+            // Apply repulsion forces + hard correction between nearby same-fleet ships
+            for (int i = 0; i < _shipPositions.Count; i++)
             {
-                for (int j = i + 1; j < shipPositions.Count; j++)
+                for (int j = i + 1; j < _shipPositions.Count; j++)
                 {
-                    Vector3 diff = shipPositions[i].pos - shipPositions[j].pos;
+                    if (_shipPositions[i].fleetId != _shipPositions[j].fleetId) continue;
+                    Vector3 diff = _shipPositions[i].pos - _shipPositions[j].pos;
                     diff.Y = 0;
                     float dist = diff.Length();
                     if (dist < MIN_SEPARATION && dist > 0.1f)
                     {
                         Vector3 pushDir = Vector3.Normalize(diff);
                         float overlap = 1.0f - (dist / MIN_SEPARATION);
-                        float strength = overlap * overlap * REPULSION_FORCE * dt; // Quadratic falloff
-                        _physics.ApplyImpulse(shipPositions[i].handle, pushDir * strength);
-                        _physics.ApplyImpulse(shipPositions[j].handle, -pushDir * strength);
+                        float strength = overlap * overlap * REPULSION_FORCE * dt;
+                        _physics.ApplyImpulse(_shipPositions[i].handle, pushDir * strength);
+                        _physics.ApplyImpulse(_shipPositions[j].handle, -pushDir * strength);
                     }
                 }
-            }
-            
-            // HARD CORRECTION: Directly move overlapping ships apart
-            // Use a second query to modify transforms for ships that are dangerously close
-            var hardFixQuery = new QueryDescription().WithAll<ShipComponent, Transform, RigidBody>();
-            foreach (var sp in shipPositions)
-            {
-                _world.Query(in hardFixQuery, (Entity e2, ref ShipComponent s2, ref Transform t2, ref RigidBody rb2) =>
-                {
-                    if (e2.Id == sp.id || !rb2.IsCreated || s2.IsSinking) return;
-                    Vector3 diff = sp.pos - t2.Position;
-                    diff.Y = 0;
-                    float dist = diff.Length();
-                    if (dist < HARD_PUSH_DIST && dist > 0.01f)
-                    {
-                        // Push the OTHER ship away (we can't modify sp.pos here)
-                        Vector3 pushDir = Vector3.Normalize(diff);
-                        float correction = (HARD_PUSH_DIST - dist) * 0.5f;
-                        t2.Position -= pushDir * correction;
-                    }
-                });
             }
             
             int debugCount = 0;
@@ -96,9 +85,14 @@ namespace MaritimeGame.Systems
             {
                 if (!rb.IsCreated) return; 
                 if (!_world.Has<AIBehavior>(e)) return;
+                // Submarines now processed here for movement + state machine (line 316+)
                 ref var ai = ref _world.Get<AIBehavior>(e);
 
                 debugCount++;
+
+                // ⚓ WATERLINE CLAMP — ships NEVER sink below Y=0
+                if (t.Position.Y < 0)
+                    t.Position = new Vector3(t.Position.X, 0, t.Position.Z);
 
                 // 1. Determine Target
                 if (!ai.HasFormationTarget && !ai.IsInFormation) return;
@@ -118,6 +112,8 @@ namespace MaritimeGame.Systems
                 if (dist < 5.0f) return; 
 
                 Vector3 desiredDir = Vector3.Normalize(toTarget);
+
+                // Friendly collision handled by physics repulsion (10M at 600m)
 
                 // 🔄 EVASIVE MANEUVERS — ships below 30% HP zigzag!
                 if (_world.Has<Health>(e))
@@ -184,6 +180,13 @@ namespace MaritimeGame.Systems
                 
                 float turnPower = TURN_SPEED * turnMult * dt;
 
+                // 🔧 SUBSYSTEM DAMAGE: Damaged steering reduces turn rate
+                if (_world.Has<ShipSubsystems>(e))
+                {
+                    var subsys = _world.Get<ShipSubsystems>(e);
+                    turnPower *= subsys.TurnFactor;
+                }
+
                 float turnSign = cross.Y > 0 ? 1 : -1;
                 float turnAmount = Math.Min(MathF.Abs(1 - dot) * turnPower, maxTurnCap);
                 
@@ -202,17 +205,32 @@ namespace MaritimeGame.Systems
                     throttle = 1.0f;
                     if (dist < 30.0f) throttle = dist / 30.0f; 
                 }
-                // Turning circle (maintain some speed to turn)
-                else if (dot > -0.5f)
+                // Turning circle (maintain speed to power through turns)
+                else if (dot > -0.8f)
                 {
-                    throttle = 0.2f; // Low speed turn
+                    throttle = 0.4f; // Maintain 40% speed during turns (was 20% — too slow, caused stalling)
                 }
-                else // Target is behind -> REVERSE/BRAKE
+                else // Target is directly behind -> REVERSE/BRAKE
                 {
-                    throttle = -0.3f; // Reverse engines
+                    throttle = -0.1f; // Gentle reverse (was -0.3 — too aggressive)
                 }
 
                 Vector3 engineForce = currentForward * throttle * ACCELERATION * rb.Mass;
+
+                // 🔧 SUBSYSTEM DAMAGE: Damaged engines reduce thrust
+                if (_world.Has<ShipSubsystems>(e))
+                {
+                    var subsys = _world.Get<ShipSubsystems>(e);
+                    engineForce *= subsys.SpeedFactor;
+                }
+
+                // 🚩 SIGNAL FLAG: SPEED_BOOST — +20% thrust for 30s
+                if (ship.SpeedBoostTimer > 0)
+                {
+                    engineForce *= 1.2f;
+                    ship.SpeedBoostTimer -= dt;
+                }
+
                 Vector3 dragForce = -currentVelocity * DRAG * rb.Mass;
 
                 // CRITICAL: Force wake-up and initial kick for flagship to prevent simulation stalls ⚓⚡
@@ -236,51 +254,64 @@ namespace MaritimeGame.Systems
                     speed = MAX_SPEED;
                 }
 
-                // 🛑 TELEMETRY: Continuous Flagship Logging for verification
-                if (ship.Role == ShipRole.Flagship && Environment.TickCount % 5000 < 50)
-                {
-                    Console.WriteLine($"[SHIP {ship.FleetId}] VEL: {speed:F2} | POS: {currentPos:F1} | TARGET_Z: {targetPos.Z:F0} | DIST: {dist:F0}");
-                }
+
 
                 // 🌊 SHIP WAKE TRAILS — white foam behind moving ships
-                if (speed > 5.0f && _rnd.NextDouble() < 0.3) // 30% chance per frame to avoid spam
+                if (speed > 5.0f && _rnd.NextDouble() < 0.10) // 10% per frame — visible but lightweight
                 {
                     // Wake spawns at stern (behind ship)
                     Vector3 sternPos = currentPos - currentForward * 8.0f;
-                    sternPos.Y = -2.5f; // Waterline
+                    sternPos.Y = 0.5f; // Just above waterline for visibility
                     
                     // Scale with ship class
                     float wakeScale = ship.Type switch
                     {
-                        ShipType.Battleship  => 4.0f,
-                        ShipType.Carrier     => 3.5f,
-                        ShipType.Cruiser     => 2.5f,
-                        ShipType.Destroyer   => 1.5f,
-                        ShipType.TorpedoBoat => 1.0f,
-                        ShipType.Submarine   => ship.IsSubmerged ? 0.5f : 1.2f,
-                        _ => 2.0f
+                        ShipType.Battleship  => 8.0f,
+                        ShipType.Carrier     => 7.0f,
+                        ShipType.Cruiser     => 5.0f,
+                        ShipType.Destroyer   => 3.0f,
+                        ShipType.TorpedoBoat => 2.0f,
+                        ShipType.Submarine   => ship.IsSubmerged ? 1.0f : 2.5f,
+                        _ => 4.0f
                     };
                     
                     // Wake fades outward and backward
                     float sideSpread = ((float)_rnd.NextDouble() - 0.5f) * wakeScale * 2.0f;
                     Vector3 sideDir = Vector3.Cross(currentForward, Vector3.UnitY);
-                    Vector3 wakeVel = -currentForward * 3.0f + sideDir * sideSpread + Vector3.UnitY * 0.3f;
                     
+                    // Render in OPAQUE pass (no Particle component) to avoid ocean depth buffer occlusion
                     _world.Create(
-                        new Transform(sternPos + sideDir * sideSpread) { Scale = new Vector3(wakeScale * 0.8f) },
-                        new MeshRenderer("sphere") { Color = new Vector4(0.85f, 0.92f, 1.0f, 0.4f), ShaderId = "unlit" },
-                        new Particle(wakeVel, new Vector4(0, 0, 0, -0.25f), 2.0f, 0f),
-                        new Lifetime(2.0f)
+                        new Transform(sternPos + sideDir * sideSpread) { Scale = new Vector3(wakeScale) },
+                        new MeshRenderer("sphere") { Color = new Vector4(0.95f, 0.97f, 1.0f, 0.9f), ShaderId = "unlit" },
+                        new Lifetime(1.5f)
                     );
                 }
 
-                // 5. Stabilize Y (Buoyancy)
+                // 5. WATERLINE CLAMP — force Y position EVERY frame (unconditional)
+                float desiredY = ship.IsSubmerged ? -5.0f : 0.0f;
+                currentPos.Y = desiredY;
+                t.Position = currentPos;
+                
+                // 5b. ROTATION CORRECTION — strip pitch/roll from physics, keep only yaw
+                // Prevents ships from tilting wildly from collisions
+                if (!ship.IsSinking)
+                {
+                    Vector3 fwd = Vector3.Transform(Vector3.UnitZ, t.Rotation);
+                    fwd.Y = 0;
+                    if (fwd.LengthSquared() > 0.001f)
+                    {
+                        fwd = Vector3.Normalize(fwd);
+                        float yaw = MathF.Atan2(fwd.X, fwd.Z);
+                        t.Rotation = Quaternion.CreateFromYawPitchRoll(yaw, 0, 0);
+                    }
+                }
+
+                // Sync clamped position back to physics body — prevents gravity drift
+                _physics.SetPose(rb.Handle, t.Position, t.Rotation);
+                // Also kill any vertical velocity to stop gravity accumulation
                 Vector3 vel = _physics.GetLinearVelocity(rb.Handle);
-                float desiredY = ship.IsSubmerged ? -5.0f : -3.0f; // Surface ships sit with hull partially submerged
-                float yDiff = desiredY - currentPos.Y;
-                float lift = yDiff * 15.0f * rb.Mass; 
-                float damp = -vel.Y * 3.0f * rb.Mass; 
-                _physics.ApplyImpulse(rb.Handle, new Vector3(0, (lift + damp) * dt, 0));
+                if (MathF.Abs(vel.Y) > 0.1f)
+                    _physics.SetLinearVelocity(rb.Handle, new Vector3(vel.X, 0, vel.Z));
 
                 // 6. 🌊 SUBMARINE STEALTH STATE MACHINE
                 if (ship.Type == ShipType.Submarine)
@@ -322,7 +353,7 @@ namespace MaritimeGame.Systems
                 }
             });
 
-            if (Environment.TickCount % 2000 < 50) Console.WriteLine($"[SHIP_MOVE] Entities matched: {debugCount}");
+            // Removed: Console output for entity match count (perf)
             
             // === RAMMING ATTACKS 💥 ===
             ProcessRammingAttacks(dt);
@@ -336,7 +367,7 @@ namespace MaritimeGame.Systems
         private void ProcessRammingAttacks(float dt)
         {
             var shipData = new System.Collections.Generic.List<(int id, Vector3 pos, int fleetId, float hpRatio, ShipType type, bool sinking)>();
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health>();
+            var query = _rammingQuery;
             _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h) =>
             {
                 if (ship.IsSinking || h.IsDead) return;
@@ -373,7 +404,7 @@ namespace MaritimeGame.Systems
                         ShipType rammerType = shipData[i].type;
                         Vector3 impactPos = (shipData[i].pos + shipData[j].pos) * 0.5f;
                         
-                        var dmgQuery = new QueryDescription().WithAll<ShipComponent, Health>();
+                        var dmgQuery = _rammingDmgQuery;
                         _world.Query(in dmgQuery, (Entity te, ref ShipComponent ts, ref Health th) =>
                         {
                             if (te.Id == targetId)
@@ -390,8 +421,8 @@ namespace MaritimeGame.Systems
                             if (re.Id == rammerId) rh.Current -= ramDmg * 0.5f;
                         });
                         
-                        // Massive impact VFX
-                        for (int p = 0; p < 15; p++)
+                        // Massive impact VFX — reduced to 3 (was 15)
+                        for (int p = 0; p < 3; p++)
                         {
                             Vector3 dir = new Vector3(
                                 (Random.Shared.NextSingle() - 0.5f) * 2f,

@@ -33,15 +33,56 @@ namespace Engine.ECS.Systems
                     exp.RequiredXP *= 1.5f; // Exponential complexity
 
                     // Stat Boosts 🚀
-                    h.Max += 20;
-                    h.Current = h.Max; // Full Heal on Level Up!
-                    p.Speed += 2.0f;
+                    h.Max += 10;              // +10 HP per level
+                    h.Current = h.Max;        // Full Heal on Level Up!
+                    p.ShieldMax += 5;         // +5 Shield capacity per level
+                    p.ShieldCurrent = p.ShieldMax; // Full Shield restore!
+                    p.Speed += 1.0f;          // +1 Speed per level
+                    
+                    // Damage boost via weapon tier
+                    if (_world.Has<WeaponTier>(e))
+                    {
+                        ref var wt = ref _world.Get<WeaponTier>(e);
+                        wt.DamageMultiplier += 0.05f; // +5% damage per level
+                    }
                     
                     // AI REWARD SIGNAL 🧠✨
                     p.LastReward += 1000.0f; // Big reward for leveling up
                     p.CumulativeReward += 1000.0f;
 
-                    Console.WriteLine($">>> ⭐ LEVEL UP! Player {p.Name} reached Level {exp.Level}! ⭐ <<<");
+                    // 🌟 FLOATING LEVEL UP TEXT + CELEBRATION PARTICLES!
+                    if (_world.Has<Transform>(e))
+                    {
+                        ref var tr = ref _world.Get<Transform>(e);
+                        _world.Create(
+                            new Transform(tr.Position + Vector3.UnitY * 5.0f),
+                            new FloatingText($"⭐ LEVEL {exp.Level}!", tr.Position + Vector3.UnitY * 5.0f, new Vector4(1, 1, 0.2f, 1), 2.0f),
+                            new Floating(tr.Position.Y + 5.0f, 0.5f, 1.0f, 0.5f)
+                        );
+                        
+                        // 🎉 Feature #40: LEVEL-UP CELEBRATION PARTICLES!
+                        for (int pi = 0; pi < 5; pi++)
+                        {
+                            float angle = pi * MathF.PI * 2.0f / 5.0f;
+                            var burstDir = new Vector3(MathF.Cos(angle), 0.5f, MathF.Sin(angle));
+                            _world.Create(
+                                new Transform(tr.Position + Vector3.UnitY * 2.0f) { Scale = Vector3.One * 2.0f },
+                                new MeshRenderer("sphere") { Color = new Vector4(1, 0.9f, 0.3f, 1) },
+                                new Particle(burstDir * 12.0f, new Vector4(1, 0.8f, 0, 1), 0.5f, 10.0f),
+                                new Lifetime(0.5f)
+                            );
+                        }
+                    }
+                    
+                    // 🧠 Feature #41: AI BRAVERY BOOST on level-up!
+                    if (_world.Has<AIBehavior>(e))
+                    {
+                        ref var ai = ref _world.Get<AIBehavior>(e);
+                        ai.BraveryScore = Math.Clamp(ai.BraveryScore + 0.10f, 0.1f, 1);
+                        ai.AccuracyConfidence = Math.Clamp(ai.AccuracyConfidence + 0.05f, 0.1f, 1);
+                    }
+
+                    Console.WriteLine($">>> ⭐ LEVEL UP! Player {p.Name} reached Level {exp.Level}! HP:{h.Max} Shield:{p.ShieldMax} ⭐ <<<");
                 }
             });
         }

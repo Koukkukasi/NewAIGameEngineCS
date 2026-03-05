@@ -12,6 +12,7 @@ public class CameraSystem : ISystem
     private World _world;
     private QueryDescription _cameraFollowQuery = new QueryDescription().WithAll<Camera, Transform, CameraFollow>();
     private QueryDescription _cameraQuery = new QueryDescription().WithAll<Camera, Transform>();
+    private readonly QueryDescription _tankAutoCycleQuery = new QueryDescription().WithAll<Shared.Components.TankComponent, Transform, Shared.Components.Health>();
 
     private Matrix4x4 _viewMatrix;
     public Matrix4x4 ViewMatrix => _viewMatrix;
@@ -26,6 +27,7 @@ public class CameraSystem : ISystem
     public bool IsTacticalMapMode { get; set; } = false;
     private Vector3 _savedOffset = Vector3.Zero;
     private bool _mKeyWasPressed = false;
+    private bool _rKeyWasPressed = false;
     
     // ⚓ Fleet Switch - 1/2 keys to switch between fleets
     private bool _key1WasPressed = false;
@@ -36,6 +38,7 @@ public class CameraSystem : ISystem
     private bool _rightWasPressed = false;
     private bool _tabWasPressed = false; // Tab also cycles ships
     private bool _fWasPressed = false; // F cycles aircraft ✈️
+    private bool _xWasPressed = false; // X cycles submarines 🌊
     private bool _key3WasPressed = false; // 3 = Axis scouts
     private bool _key4WasPressed = false; // 4 = Allied scouts
     private int _currentFleetId = 1;
@@ -83,7 +86,7 @@ public class CameraSystem : ISystem
                 {
                     // Tank mode: Find next alive tank
                     Entity nextTank = Entity.Null;
-                    var tankQuery = new QueryDescription().WithAll<Shared.Components.TankComponent, Transform, Shared.Components.Health>();
+                    var tankQuery = _tankAutoCycleQuery;
                     _world.Query(in tankQuery, (Entity te, ref Shared.Components.TankComponent tc, ref Shared.Components.Health h) =>
                     {
                         if (!h.IsDead && !tc.IsDestroyed && nextTank == Entity.Null)
@@ -198,7 +201,7 @@ public class CameraSystem : ISystem
                         if (shipDir.LengthSquared() > 0.01f)
                         {
                             Vector2 desiredDir = -shipDir;
-                            _lastValidHorizontalDir = Vector2.Lerp(_lastValidHorizontalDir, desiredDir, dt * 2.0f);
+                            _lastValidHorizontalDir = Vector2.Lerp(_lastValidHorizontalDir, desiredDir, dt * 0.3f);
                             if (_lastValidHorizontalDir.LengthSquared() > 0)
                                 _lastValidHorizontalDir = Vector2.Normalize(_lastValidHorizontalDir);
                         }
@@ -208,10 +211,6 @@ public class CameraSystem : ISystem
                 // 🗺️ M KEY TACTICAL MAP TOGGLE
                 if (keyboard != null && !IsTankMode)
                 {
-                    // DEBUG INPUT ⌨️
-                    if (keyboard.IsKeyPressed(Key.W)) Console.WriteLine("DEBUG: KBD W");
-                    if (keyboard.IsKeyPressed(Key.Number1)) Console.WriteLine("DEBUG: KBD 1");
-                    if (keyboard.IsKeyPressed(Key.Number2)) Console.WriteLine("DEBUG: KBD 2");
 
                     bool mPressed = keyboard.IsKeyPressed(Key.M);
                     if (mPressed && !_mKeyWasPressed)
@@ -223,30 +222,39 @@ public class CameraSystem : ISystem
                             _savedOffset = follow.Offset;
                             follow.Offset = new Vector3(0, 25000, 0); // 25k height covers 20k map
                             c.Pitch = -85f; // Look straight down
-                            Console.WriteLine("[CAMERA] 🗺️ Tactical Map Mode ON (Full Arena View)");
+                            // Removed: Console camera log (perf)
                         }
                         else
                         {
                             // Restore saved offset
                             follow.Offset = _savedOffset.LengthSquared() > 0 ? _savedOffset : new Vector3(0, 500, -800);
-                            Console.WriteLine("[CAMERA] 📷 Normal View Mode");
+                            // Removed: Console camera log (perf)
                         }
                     }
                     _mKeyWasPressed = mPressed;
+
+                    // 🔄 R KEY — RESTART BATTLE
+                    bool rPressed = keyboard.IsKeyPressed(Key.R);
+                    if (rPressed && !_rKeyWasPressed)
+                    {
+                        GameEngine.Instance?.TriggerReset();
+                    }
+                    _rKeyWasPressed = rPressed;
                     
-                    // ⚓ 1/2 KEYS - SWITCH FLEET CAMERA TARGET
+                    // ⚓ 1/2 KEYS - SWITCH CAMERA TARGET (RPG players or Fleet flagships)
                     bool key1Pressed = keyboard.IsKeyPressed(Key.Number1);
                     bool key2Pressed = keyboard.IsKeyPressed(Key.Number2);
                     
                     if (key1Pressed && !_key1WasPressed)
                     {
-                        // Switch to Fleet 1 (Red) flagship
-                        SwitchToFleetFlagship(1, ref follow);
+                        // Try RPG player first, then fleet flagship
+                        if (!SwitchToPlayer(1, ref follow))
+                            SwitchToFleetFlagship(1, ref follow);
                     }
                     if (key2Pressed && !_key2WasPressed)
                     {
-                        // Switch to Fleet 3 (Blue Ships) flagship
-                        SwitchToFleetFlagship(3, ref follow);
+                        if (!SwitchToPlayer(2, ref follow))
+                            SwitchToFleetFlagship(3, ref follow);
                     }
                     _key1WasPressed = key1Pressed;
                     _key2WasPressed = key2Pressed;
@@ -259,6 +267,7 @@ public class CameraSystem : ISystem
                     if ((leftPressed && !_leftWasPressed) || (rightPressed && !_rightWasPressed) || (tabPressed && !_tabWasPressed))
                     {
                         int direction = leftPressed ? -1 : 1; // Tab and Right = next, Left = prev
+                        // Removed: Console camera log (perf)
                         CycleFleetShip(direction, ref follow);
                     }
                     _leftWasPressed = leftPressed;
@@ -272,6 +281,14 @@ public class CameraSystem : ISystem
                         CycleAircraft(1, ref follow);
                     }
                     _fWasPressed = fPressed;
+                    
+                    // 🌊 X KEY - CYCLE THROUGH SUBMARINES
+                    bool xPressed = keyboard.IsKeyPressed(Key.X);
+                    if (xPressed && !_xWasPressed)
+                    {
+                        CycleSubmarine(1, ref follow);
+                    }
+                    _xWasPressed = xPressed;
                 }
 
                 // 🎖️ TANK MODE: Tab/Arrow cycling + 1/2 team switching
@@ -318,13 +335,16 @@ public class CameraSystem : ISystem
                 if (!IsTacticalMapMode && !IsTankMode)
                 {
                     // NAVAL BATTLE VIEW 🚢 - 45° angle (ships only, NOT tanks)
+                    // SMOOTH LERP to prevent stutter (was hard-snapping every frame)
                     float currentDist = follow.Offset.Length();
                     float pitchDeg = 45.0f; 
                     float rigidPitchRad = pitchDeg * (MathF.PI / 180f);
                     float targetHeight = currentDist * MathF.Sin(rigidPitchRad);
                     float targetRadius = currentDist * MathF.Cos(rigidPitchRad);
                     Vector2 hDir = _lastValidHorizontalDir;
-                    follow.Offset = new Vector3(hDir.X * targetRadius, targetHeight, hDir.Y * targetRadius);
+                    var desiredOffset = new Vector3(hDir.X * targetRadius, targetHeight, hDir.Y * targetRadius);
+                    float clampedDt2 = Math.Clamp(dt, 0.001f, 0.05f);
+                    follow.Offset = Vector3.Lerp(follow.Offset, desiredOffset, 1.0f - MathF.Exp(-2.0f * clampedDt2));
                 }
 
                 var targetTransform = _world.Get<Transform>(follow.Target);
@@ -346,13 +366,13 @@ public class CameraSystem : ISystem
                     
                     // DIAGNOSTIC: Trace camera sinking root cause
                     if (_cameraFrameCount % 120 == 0)
-                        Console.WriteLine($"[CAM-DIAG] targetY={targetTransform.Position.Y:F1} offsetY={follow.Offset.Y:F1} idealY={idealCameraPos.Y:F1} finalY={t.Position.Y:F1} target={follow.Target}");
+                        // Removed: Console camera log (perf)
                     _cameraFrameCount++;
                 }
                 else
                 {
                     // NAVAL MODE: Smooth string-drag follow for cinematic ship tracking
-                    float followSpeed = follow.SmoothSpeed > 0 ? follow.SmoothSpeed : 5.0f;
+                    float followSpeed = follow.SmoothSpeed > 0 ? follow.SmoothSpeed : 2.0f;
                     float clampedDt = Math.Clamp(dt, 0.001f, 0.05f);
                     float smoothAlpha = 1.0f - MathF.Exp(-followSpeed * clampedDt);
                     t.Position = Vector3.Lerp(t.Position, idealCameraPos, smoothAlpha);
@@ -362,7 +382,7 @@ public class CameraSystem : ISystem
                 if (!IsFreeCam) 
                 {
                     if (_smoothedLookTarget == null) _smoothedLookTarget = lookAtTarget;
-                    _smoothedLookTarget = Vector3.Lerp(_smoothedLookTarget.Value, lookAtTarget, 15.0f * dt);
+                    _smoothedLookTarget = Vector3.Lerp(_smoothedLookTarget.Value, lookAtTarget, 5.0f * Math.Clamp(dt, 0.001f, 0.05f));
 
                     Vector3 lookDir = _smoothedLookTarget.Value - t.Position;
                     if (lookDir.LengthSquared() > 0.001f)
@@ -483,7 +503,7 @@ public class CameraSystem : ISystem
             {
                 c.ProjectionMatrix = Matrix4x4.CreatePerspectiveFieldOfView(
                     60f * (MathF.PI / 180f), 1.777f, 10.0f, 250000f); // Naval: near=10 far=250k (no Z-fight)
-                Console.WriteLine("[CameraSystem] Auto-initializing Projection Matrix for new Camera.");
+                // Removed: Console camera log (perf)
             }
         });
     }
@@ -505,6 +525,31 @@ public class CameraSystem : ISystem
     }
 
     
+    /// <summary>
+    /// Switch camera to follow a specific RPG player by PlayerId (0=RED, 1=BLUE).
+    /// Returns true if player found and targeted.
+    /// </summary>
+        private bool SwitchToPlayer(int playerId, ref CameraFollow follow)
+        {
+            Entity target = Entity.Null;
+            var playerQuery = new QueryDescription().WithAll<Player, Transform>();
+            _world.Query(in playerQuery, (Entity e, ref Player p, ref Transform t) =>
+            {
+                if (p.PlayerId == playerId)
+                    target = e;
+            });
+
+            if (target != Entity.Null && _world.IsAlive(target))
+            {
+                follow.Target = target;
+                follow.PivotOffset = Vector3.Zero;
+                follow.Offset = new Vector3(0, 40, -40); // Diablo-style overhead
+                Console.WriteLine($"[Camera] Following Player {playerId} ({(playerId == 0 ? "RED" : "BLUE")})");
+                return true;
+            }
+            return false;
+        }
+
     /// <summary>
     /// Switch camera to follow the flagship of the specified fleet.
     /// Uses ShipComponent to find the flagship entity.
@@ -530,16 +575,16 @@ public class CameraSystem : ISystem
                 
                 // Context Check: Set offset based on Fleet facing direction
                 // Naval battle view — 45° angle, pulled back to see formation
-                if (FleetHelper.IsRedSide(fleetId)) follow.Offset = new Vector3(0, 250, -250);
-                else follow.Offset = new Vector3(0, 250, 250);
+                if (FleetHelper.IsRedSide(fleetId)) follow.Offset = new Vector3(0, 800, -500);
+                else follow.Offset = new Vector3(0, 800, 500);
 
-                Console.WriteLine($"[CAMERA] ⚓ Switched to Fleet {fleetId} Flagship (View Adjusted)");
+                // Removed: Console camera log (perf)
                 _currentFleetId = fleetId;
                 _currentShipIndex = 0;
             }
             else
             {
-                Console.WriteLine($"[CAMERA] ⚠️ Fleet {fleetId} flagship not found");
+                // Removed: Console camera log (perf)
             }
         }
 
@@ -603,13 +648,13 @@ public class CameraSystem : ISystem
             if (_world.Has<Shared.Components.ShipComponent>(target))
             {
                 var shipComp = _world.Get<Shared.Components.ShipComponent>(target);
-                Console.WriteLine($"[CAMERA] 🚢 Fleet {_currentFleetId} #{nextIdx + 1}/{units.Count}: {shipComp.Type} ({shipComp.Role}) [Ships:{shipCount} AC:{units.Count - shipCount}]");
+                // Removed: Console camera log (perf)
             }
             else if (_world.Has<Shared.Components.AircraftComponent>(target))
             {
                 var ac = _world.Get<Shared.Components.AircraftComponent>(target);
                 string acType = ac.IsFighter ? "Corsair Fighter" : (ac.IsTorpedoBomber ? "Torpedo Bomber" : "Dive Bomber");
-                Console.WriteLine($"[CAMERA] ✈️ Aircraft {nextIdx + 1}/{units.Count}: {acType} ({ac.State}) Fleet {ac.FleetId}");
+                // Removed: Console camera log (perf)
             }
         }
 
@@ -629,7 +674,7 @@ public class CameraSystem : ISystem
 
             if (aircraft.Count == 0)
             {
-                Console.WriteLine($"[CAMERA] ✈️ No aircraft found for fleet side {_currentFleetId}");
+                // Removed: Console camera log (perf)
                 return;
             }
 
@@ -662,7 +707,50 @@ public class CameraSystem : ISystem
 
             var ac2 = _world.Get<Shared.Components.AircraftComponent>(target);
             string acLabel = ac2.IsScout ? "Catalina Scout" : ac2.IsFighter ? "Corsair Fighter" : (ac2.IsTorpedoBomber ? "Torpedo Bomber" : "Dive Bomber");
-            Console.WriteLine($"[CAMERA] ✈️ Aircraft {nextIdx + 1}/{aircraft.Count}: {acLabel} ({ac2.State}) Fleet {ac2.FleetId}");
+            // Removed: Console camera log (perf)
+        }
+
+        /// <summary>
+        /// 🌊 Cycle through submarines only. Press X to follow each sub.
+        /// </summary>
+        private void CycleSubmarine(int direction, ref CameraFollow follow)
+        {
+            var subs = new System.Collections.Generic.List<Entity>();
+            
+            var subQuery = new QueryDescription().WithAll<ShipComponent, Transform, Shared.Components.Health>();
+            _world.Query(in subQuery, (Entity e, ref ShipComponent ship, ref Shared.Components.Health h) =>
+            {
+                if (ship.Type == ShipType.Submarine && !h.IsDead && !ship.IsSinking)
+                    subs.Add(e);
+            });
+
+            if (subs.Count == 0) return;
+
+            subs.Sort((a, b) => a.Id.CompareTo(b.Id));
+
+            int currentIdx = -1;
+            if (follow.Target != Entity.Null)
+            {
+                for (int i = 0; i < subs.Count; i++)
+                {
+                    if (subs[i].Id == follow.Target.Id)
+                    {
+                        currentIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            int nextIdx = currentIdx >= 0
+                ? ((currentIdx + direction) % subs.Count + subs.Count) % subs.Count
+                : 0;
+
+            follow.Target = subs[nextIdx];
+            follow.PivotOffset = Vector3.Zero;
+            
+            var sub = _world.Get<ShipComponent>(subs[nextIdx]);
+            string label = FleetHelper.GetFleetLabel(sub.FleetId);
+            BattleLog.Add($"🌊 Following {label} Submarine ({sub.SubState})", BattleLogType.Status);
         }
 
     /// <summary>
@@ -709,7 +797,7 @@ public class CameraSystem : ISystem
 
         var tank = _world.Get<Shared.Components.TankComponent>(tanks[nextIdx]);
         string factionName = factionFilter == FactionType.Red ? "AXIS" : factionFilter == FactionType.Blue ? "ALLIES" : "ALL";
-        Console.WriteLine($"[CAMERA] 🎖️ {factionName} Tank {nextIdx + 1}/{tanks.Count}: {tank.Type} ({tank.CommanderName})");
+        // Removed: Console camera log (perf)
     }
 
     /// <summary>
@@ -729,7 +817,7 @@ public class CameraSystem : ISystem
         if (scouts.Count == 0)
         {
             string fName = faction == FactionType.Red ? "Axis" : "Allied";
-            Console.WriteLine($"[CAMERA] 🔭 No alive {fName} scouts found");
+            // Removed: Console camera log (perf)
             return;
         }
 
@@ -742,7 +830,7 @@ public class CameraSystem : ISystem
 
         var scout = _world.Get<Shared.Components.TankComponent>(scouts[nextIdx]);
         string factionName = faction == FactionType.Red ? "AXIS" : "ALLIES";
-        Console.WriteLine($"[CAMERA] 🔭 {factionName} Scout {nextIdx + 1}/{scouts.Count}: {scout.Type} ({scout.CommanderName})");
+        // Removed: Console camera log (perf)
     }
 
 

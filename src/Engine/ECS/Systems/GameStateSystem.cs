@@ -22,6 +22,11 @@ public class GameStateSystem : ISystem
     public static bool RoundEnded = false;
     public static string WinMessage = "";
 
+    // 🏰 DUNGEON DEPTH — tracks how deep the player has gone
+    public static int DungeonDepth = 1;
+    public static bool IsFloorTransition = false; // True when descending (not a full restart)
+    public static float FloorTransitionTimer = 0; // For UI transition effect
+
     private readonly QueryDescription _playerQuery = new QueryDescription().WithAll<Player, Transform, RigidBody>();
     private readonly QueryDescription _voidCrystalQuery = new QueryDescription().WithAll<Transform, VoidCrystal, Health>();
     private readonly QueryDescription _sideGoalQuery = new QueryDescription().WithAll<Transform, SideGoal>();
@@ -88,9 +93,7 @@ public class GameStateSystem : ISystem
             }
         }
 
-        // Log timer every 30 seconds
-        if ((int)RoundTimer % 30 == 0 && (int)(RoundTimer + dt) % 30 != 0)
-            Console.WriteLine($"[Round] ⏱️ {RoundTimer:F0}s remaining | Red: {RedTeamKills} kills | Blue: {BlueTeamKills} kills");
+        // Removed: Console round timer (perf)
     }
 
     private void UpdateCrystals(float dt)
@@ -161,7 +164,7 @@ public class GameStateSystem : ISystem
                 {
                     ep.IsActive = true;
                     mr.Color = new Vector4(1.0f, 0.84f, 0.0f, 1.0f);
-                    Console.WriteLine(">>> 🏛️ EXIT POINT UNLOCKED! GO TO CENTER! 🏆 <<<");
+                    Console.WriteLine(">>> 🏛️ EXIT POINT UNLOCKED! FIND THE PORTAL! 🏆 <<<");
                 }
             });
         }
@@ -199,7 +202,7 @@ public class GameStateSystem : ISystem
                 {
                     ep.IsActive = true;
                     mr.Color = new Vector4(1.0f, 0.84f, 0.0f, 1.0f);
-                    Console.WriteLine(">>> 🏛️ EXIT POINT UNLOCKED! GO TO CENTER! 🏆 <<<");
+                    Console.WriteLine(">>> 🏛️ EXIT POINT UNLOCKED! FIND THE PORTAL! 🏆 <<<");
                 }
             });
         }
@@ -207,43 +210,8 @@ public class GameStateSystem : ISystem
 
     private void UpdateExitPoints()
     {
-        var activeExits = new System.Collections.Generic.List<(Entity Ent, Vector3 Pos)>();
-        _world.Query(in _exitQuery, (Entity e, ref Transform t, ref ExitPoint ep) =>
-        {
-            if (ep.IsActive) activeExits.Add((e, t.Position));
-        });
-
-        foreach (var exit in activeExits)
-        {
-            bool exitTriggered = false;
-            Vector3 exitPos = exit.Pos;
-
-            _world.Query(in _playerQuery, (Entity pEnt, ref Player p, ref Transform tp) =>
-            {
-                if (exitTriggered) return;
-                float dist = Vector3.Distance(
-                    new Vector3(tp.Position.X, 0, tp.Position.Z),
-                    new Vector3(exitPos.X, 0, exitPos.Z));
-                if (dist < 8.0f)
-                {
-                    Console.WriteLine(">>> 🏆 EXIT REACHED! VICTORY! 🏆 <<<");
-                    p.LastReward += 1000.0f;
-                    p.CumulativeReward += 1000.0f;
-                    Console.WriteLine($"[Victory] Player {p.Name} reached the exit!");
-                    exitTriggered = true;
-                }
-            });
-
-            if (exitTriggered)
-            {
-                GameEngine.Instance?.TriggerReset();
-                if (_world.IsAlive(exit.Ent) && _world.Has<ExitPoint>(exit.Ent))
-                {
-                    ref var ep = ref _world.Get<ExitPoint>(exit.Ent);
-                    ep.IsActive = false;
-                }
-            }
-        }
+        // Exit detection is now handled by GameLogicSystem (co-op: either player triggers floor advance for both)
+        // This method is kept for potential future use but the logic has moved.
     }
 
     /// <summary>
@@ -257,6 +225,17 @@ public class GameStateSystem : ISystem
         BlueTeamKills = 0;
         WinMessage = "";
         _accumulatedTime = 0;
+        // Only reset depth on full restart (not floor transition)
+        if (!IsFloorTransition)
+        {
+            DungeonDepth = 1;
+            Console.WriteLine("[GameState] Full reset — back to Floor 1 🚀");
+        }
+        else
+        {
+            IsFloorTransition = false;
+            Console.WriteLine($"[GameState] Floor transition — now on Floor {DungeonDepth} 🏰");
+        }
         Console.WriteLine("[GameState] Round state reset 🚀");
     }
 }

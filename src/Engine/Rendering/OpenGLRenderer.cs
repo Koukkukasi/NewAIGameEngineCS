@@ -21,13 +21,24 @@ public class OpenGLRenderer : IRenderer
     private Shader _shader = null!;
     private Shader _gridShader = null!; // New Grid Shader
     private Shader _oceanShader = null!; // 🌊 Ocean Shader
+
+    /// <summary>Night darkness factor 0=day, 1=full night. Set from BattleOutcomeSystem.</summary>
+    public static float NightDarkness { get; set; } = 0f;
+    /// <summary>Fog density factor 0=clear, 1=thick fog. Set from WeatherSystem.</summary>
+    public static float FogDensity { get; set; } = 0f;
+    /// <summary>Sea state 0-5. Set from WeatherSystem.</summary>
+    public static float SeaState { get; set; } = 1f;
     private Shader _skyShader = null!;   // 🌅 Sky Dome Shader
     private Mesh _testMesh = null!;
     private Mesh _quadMesh = null!; 
     private float _totalTime = 0f;
     private PostProcessing? _postProcessing;
     private ShadowMapping? _shadowMapping;
-    private bool _enablePostProcessing = false; // Disabled: bloom pipeline over-brightens, needs debugging
+    private bool _enablePostProcessing = true; // ✨ HDR bloom + tonemapping + vignette
+    private Matrix4x4 _cachedLightSpace;  // Cached per-frame (avoid per-draw-call update)
+    private bool _shadowReady = false;    // True when shadow map is bound for this frame
+    private GPUInstancing? _gpuInstancing;  // ⚡ Instanced rendering batching system
+    public GPUInstancing? Instancing => _gpuInstancing;
 
     private Matrix4x4 _view;
     private Matrix4x4 _projection;
@@ -39,6 +50,7 @@ public class OpenGLRenderer : IRenderer
     private Dictionary<string, Mesh> _meshes = new();
     private Dictionary<string, uint> _textures = new(); // Mesh ID → GL texture handle
     private Dictionary<string, (List<(Mesh mesh, uint texId, float roughness, float metallic, System.Numerics.Vector3 emissive, uint normalMapId)> parts, bool hasAnyTexture)> _loadedModels = new(); // Multi-submesh models with PBR + normal maps
+    private Dictionary<string, Mesh> _mergedMeshes = new(); // All-submeshes-merged VAO for instanced rendering
     private readonly ConcurrentQueue<(string id, string path)> _pendingReloads = new();
 
     public void OnResize(Vector2D<int> size)
@@ -80,8 +92,10 @@ public class OpenGLRenderer : IRenderer
         
         _gl.Enable(EnableCap.DepthTest);
         _gl.DepthFunc(DepthFunction.Less);
-        // DISABLE CULLING (Kitchen Sink Fix)
-        _gl.Disable(EnableCap.CullFace);
+        // ENABLE CULLING — Skip back-facing polygons (massive perf win)
+        _gl.Enable(EnableCap.CullFace);
+        _gl.CullFace(TriangleFace.Back);
+        _gl.FrontFace(FrontFaceDirection.Ccw);
         // Blending for Grid Transparency
         _gl.Enable(EnableCap.Blend);
         _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
@@ -127,9 +141,11 @@ public class OpenGLRenderer : IRenderer
         {
             _postProcessing = new PostProcessing(_gl);
             _postProcessing.Initialize(_window.Size.X, _window.Size.Y);
-            _postProcessing.BloomThreshold = 0.85f;  // Higher = only bright highlights bloom
-            _postProcessing.BloomIntensity = 0.6f;   // Subtle glow, not overwhelming
-            _postProcessing.Exposure = 1.2f;          // Slight boost for HDR tonemapping
+            _postProcessing.BloomThreshold = 1.0f;   // Only very bright highlights bloom (explosions, muzzle flashes)
+            _postProcessing.BloomIntensity = 0.35f;  // Subtle glow, not overwhelming
+            _postProcessing.Exposure = 1.0f;          // Neutral — no double-amplification
+            _postProcessing.BloomPasses = 4;          // 4 passes at half-res = soft spread
+            _postProcessing.VignetteStrength = 0.25f; // Gentle cinematic edge darkening
         }
         catch (Exception ex)
         {
@@ -156,20 +172,47 @@ public class OpenGLRenderer : IRenderer
             Console.WriteLine($"[Renderer] ⚠️ Shadow mapping init failed (non-fatal): {ex.Message}");
             _shadowMapping = null;
         }
+
+        // 6.5 GPU Instancing ⚡
+        try
+        {
+            _gpuInstancing = new GPUInstancing(_gl);
+            _gpuInstancing.Initialize();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Renderer] ⚠️ GPUInstancing init failed (non-fatal): {ex.Message}");
+            _gpuInstancing = null;
+        }
+
+        // 7. VSync OFF for smooth uncapped framerate
+        try
+        {
+            _window.GLContext?.SwapInterval(0);
+            Console.WriteLine("[Renderer] ⚡ SwapInterval set to 0 (VSync OFF)");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Renderer] ⚠️ SwapInterval(0) failed: {ex.Message}");
+        }
     }
 
     public void DrawGrid(Vector3 cameraPos)
     {
         if (_gridShader == null || _quadMesh == null) return;
 
+        // Alpha blending for transparent grid lines — pure overlay, no depth interaction
+        _gl.Enable(EnableCap.Blend);
+        _gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        _gl.DepthMask(false);  // No depth write
+        _gl.Disable(EnableCap.DepthTest);  // No depth test — always draws as overlay
+
         _gridShader.Use();
         _gridShader.SetUniform("uView", _view);
         _gridShader.SetUniform("uProj", _projection);
         
         // --- 🛰️ CENTERED INFINITE GRID PROTOCOL ---
-        // We translate the grid to the camera's XZ position so it's always centered
-        // Lift to Y=0.2f to prevent Z-fighting, Scale to 50,000 to cover theater.
-        var pos = new Vector3(cameraPos.X, 0.2f, cameraPos.Z);
+        var pos = new Vector3(cameraPos.X, 15.0f, cameraPos.Z);
         var model = Matrix4x4.CreateRotationX(-MathF.PI / 2.0f) * 
                     Matrix4x4.CreateScale(50000.0f) * 
                     Matrix4x4.CreateTranslation(pos); 
@@ -178,6 +221,11 @@ public class OpenGLRenderer : IRenderer
         _gridShader.SetUniform("uCameraPos", cameraPos);
 
         _quadMesh.Draw(_gl);
+
+        // Restore depth state
+        _gl.Enable(EnableCap.DepthTest);
+        _gl.DepthMask(true);
+        _gl.Disable(EnableCap.Blend);
     }
 
 
@@ -533,6 +581,8 @@ public class OpenGLRenderer : IRenderer
 
     public void Begin(Matrix4x4 view, Matrix4x4 projection)
     {
+        // VSync stays ON — no per-frame override needed
+
         // 0. CLEAR — Use mode-appropriate sky color
         if (GameEngine.Instance?.IsMaritimeMode == true)
             _gl.ClearColor(0.12f, 0.18f, 0.35f, 1.0f); // Dark blue (overridden by sky dome)
@@ -548,17 +598,22 @@ public class OpenGLRenderer : IRenderer
         _view = view;
         _projection = projection;
 
-        // 3. LOG DIAGNOSTIC (For Real)
-        if (_frameCount % 100 == 0)
-        {
-            Console.WriteLine($"[Renderer] Begin Frame {_frameCount}: View.M43={_view.M43:F6}, Proj.M11={_projection.M11:F6}");
-        }
+        // Removed: Console diagnostic logging (perf)
         _frameCount++;
 
-        // 5. CALCULATE CAMERA POS
+        // 5. CALCULATE CAMERA POS (must be before shadow update)
         if (Matrix4x4.Invert(_view, out var inv))
         {
             _cameraPos = inv.Translation;
+        }
+
+        // PERF: Update shadow light matrix ONCE per frame (was per draw call!)
+        _shadowReady = false;
+        if (_shadowMapping != null)
+        {
+            _shadowMapping.UpdateLightSpaceMatrix(_cameraPos);
+            _cachedLightSpace = _shadowMapping.LightSpaceMatrix;
+            _shadowReady = true;
         }
 
         // 3. APPLY SHADER GLOBALS (Optimization) 🚅
@@ -593,7 +648,7 @@ public class OpenGLRenderer : IRenderer
                     SubmitOcean(modelData.parts[0].mesh, pos, rot, scale, color);
                 return;
             }
-            _shader.Use();
+            // Shader already bound in Begin() — no redundant Use() needed
             bool unlit = (shaderId == "unlit");
             SubmitLoadedModel(modelData, pos, rot, scale, color, unlit);
             return;
@@ -614,43 +669,34 @@ public class OpenGLRenderer : IRenderer
                  if (File.Exists(finalPath))
                  {
                      var loader = new ModelLoader(_gl);
+                     // V24: Load as multi-part model with textures for "Master Grade" materials
                      var loaded = loader.LoadModelWithTextures(finalPath);
                      
-                     // Store as multi-submesh model with per-material textures
-                      var parts = new List<(Mesh mesh, uint texId, float roughness, float metallic, System.Numerics.Vector3 emissive, uint normalMapId)>();
-                     bool hasAnyTexture = false;
-                     
-                     foreach (var sub in loaded.SubMeshes)
+                     var parts = new List<(Mesh mesh, uint texId, float roughness, float metallic, System.Numerics.Vector3 emissive, uint normalMapId)>();
+                     foreach (var sm in loaded.SubMeshes)
                      {
-                         uint texId = 0;
-                         if (sub.HasTexture)
-                         {
-                             texId = CreateGLTexture(sub.TextureData!, sub.TextureWidth, sub.TextureHeight);
-                             hasAnyTexture = true;
-                         }
-                          uint normalMapId = 0;
-                          if (sub.HasNormalMap)
-                          {
-                              normalMapId = CreateGLTexture(sub.NormalMapData!, sub.NormalMapWidth, sub.NormalMapHeight);
-                          }
-                           parts.Add((sub.Mesh, texId, sub.Roughness, sub.Metallic, sub.Emissive, normalMapId));
+                         uint texId = sm.HasTexture ? CreateGLTexture(sm.TextureData, sm.TextureWidth, sm.TextureHeight) : 0;
+                         parts.Add((sm.Mesh, texId, sm.Roughness, sm.Metallic, sm.Emissive, 0));
                      }
                      
-                     _loadedModels[meshId] = (parts, hasAnyTexture);
+                     _loadedModels[meshId] = (parts, loaded.HasTexture);
+                     if (parts.Count > 0) _meshes[meshId] = parts[0].mesh;
                      
-                     // Also store the first mesh in _meshes for backward compat
-                     if (loaded.SubMeshes.Count > 0)
-                         _meshes[meshId] = loaded.SubMeshes[0].Mesh;
-                     
-                     int texCount = parts.Count(p => p.texId != 0);
-                     Console.WriteLine($"[OpenGLRenderer] Loaded model '{Path.GetFileName(meshId)}': {parts.Count} sub-meshes, {texCount} textured");
+                     // Create merged mesh for instanced rendering (all submeshes → single VAO)
+                     if (parts.Count > 1)
+                     {
+                         var mergedLoader = new ModelLoader(_gl);
+                         var mergedMesh = mergedLoader.LoadModel(finalPath);
+                         _mergedMeshes[meshId] = mergedMesh;
+                     }
+                     else if (parts.Count == 1)
+                     {
+                         _mergedMeshes[meshId] = parts[0].mesh;
+                     }
+
+                     Console.WriteLine($"[OpenGLRenderer] Loaded textured V24 model '{Path.GetFileName(meshId)}' with {parts.Count} submeshes");
                      
                      // Now render it
-                     if (shaderId == "ocean" && _oceanShader != null)
-                     {
-                         if (parts.Count > 0) SubmitOcean(parts[0].mesh, pos, rot, scale, color);
-                         return;
-                     }
                      _shader.Use();
                      bool unlit2 = (shaderId == "unlit");
                      SubmitLoadedModel(_loadedModels[meshId], pos, rot, scale, color, unlit2);
@@ -677,7 +723,7 @@ public class OpenGLRenderer : IRenderer
                 SubmitOcean(mesh, pos, rot, scale, color);
                 return;
             }
-            _shader.Use();
+            // Shader already bound in Begin() — no redundant Use() needed
             bool unlit = (shaderId == "unlit");
             SubmitMesh(mesh, pos, rot, scale, color, unlit, 0, false);
         }
@@ -689,9 +735,20 @@ public class OpenGLRenderer : IRenderer
     private void SubmitLoadedModel((List<(Mesh mesh, uint texId, float roughness, float metallic, System.Numerics.Vector3 emissive, uint normalMapId)> parts, bool hasAnyTexture) model, 
         Vector3 pos, Quaternion rot, Vector3 scale, Vector4 color, bool unlit)
     {
+        // Subtle 15% faction tint — enough to tell fleets apart without washing out materials
+        // Red (1,0,0) → (1.0, 0.85, 0.85) — warm cast
+        // Blue (0,0,1) → (0.85, 0.85, 1.0) — cool cast
+        const float tint = 0.15f;
+        Vector4 modelColor = new Vector4(
+            1.0f - tint * (1.0f - color.X),
+            1.0f - tint * (1.0f - color.Y),
+            1.0f - tint * (1.0f - color.Z),
+            color.W
+        );
+        
         foreach (var (mesh, texId, roughness, metallic, emissive, normalMapId) in model.parts)
         {
-            SubmitMesh(mesh, pos, rot, scale, color, unlit, texId, texId != 0, roughness, metallic, emissive, normalMapId);
+            SubmitMesh(mesh, pos, rot, scale, modelColor, unlit, texId, texId != 0, roughness, metallic, emissive, normalMapId);
         }
     }
     
@@ -702,12 +759,24 @@ public class OpenGLRenderer : IRenderer
 
     private void SubmitMesh(Mesh mesh, System.Numerics.Vector3 pos, System.Numerics.Quaternion rot, System.Numerics.Vector3 scale, System.Numerics.Vector4 color, bool unlit = false, uint textureId = 0, bool useTexture = false, float roughness = 0.5f, float metallic = 0.0f, System.Numerics.Vector3 emissive = default, uint normalMapId = 0)
     {
-        _shader.SetUniform("uTime", _totalTime); // ⏱️ Animated effects
+        // uTime already set once per frame in Begin()
         _shader.SetUniform("uPosition", pos);
         _shader.SetUniform("uRotation", rot);
         _shader.SetUniform("uScale", scale);
         _shader.SetUniform("uColor", color);
 
+        if (unlit)
+        {
+            // FAST PATH: Unlit particles skip ALL lighting/shadow/texture/PBR setup ⚡
+            _shader.SetUniform("uUseLighting", 0);
+            _shader.SetUniform("uUseTexture", 0);
+            _shader.SetUniform("uUseNormalMap", 0);
+            _shader.SetUniform("uUseShadows", 0);
+            mesh.Draw(_gl);
+            return;
+        }
+
+        // Full lit path — textures, normal maps, shadows, PBR
         // Texture binding 🎨
         if (useTexture && textureId != 0)
         {
@@ -734,13 +803,12 @@ public class OpenGLRenderer : IRenderer
             _shader.SetUniform("uUseNormalMap", 0);
         }
         
-        // Shadow map binding 🌑
-        if (_shadowMapping != null)
+        // Shadow map binding 🌑 (light matrix cached per-frame in Begin())
+        if (_shadowReady)
         {
-            _shadowMapping.UpdateLightSpaceMatrix(_cameraPos);
-            _shadowMapping.BindShadowMap(5);
+            _shadowMapping!.BindShadowMap(5);
             _shader.SetUniform("uShadowMap", 5);
-            _shader.SetUniform("uLightSpaceMatrix", _shadowMapping.LightSpaceMatrix);
+            _shader.SetUniform("uLightSpaceMatrix", _cachedLightSpace);
             _shader.SetUniform("uShadowBias", _shadowMapping.ShadowBias);
             _shader.SetUniform("uPCFSamples", _shadowMapping.PCFSamples);
             _shader.SetUniform("uUseShadows", 1);
@@ -750,15 +818,8 @@ public class OpenGLRenderer : IRenderer
             _shader.SetUniform("uUseShadows", 0);
         }
 
-        if (unlit)
-        {
-            _shader.SetUniform("uUseLighting", 0); // Flat Color (Emissive) ☀️
-        }
-        else
-        {
-            _shader.SetUniform("uUseLighting", 1); // Lit 💡
-            _shader.SetUniform("uViewPos", _cameraPos);
-        }
+        _shader.SetUniform("uUseLighting", 1); // Lit 💡
+        _shader.SetUniform("uViewPos", _cameraPos);
         
         // PBR material uniforms — defaults preserve existing visual look
         _shader.SetUniform("uRoughness", roughness);
@@ -913,6 +974,47 @@ public class OpenGLRenderer : IRenderer
         if (_enablePostProcessing) _postProcessing?.EndScene();
     }
 
+    /// <summary>
+    /// Get mesh VAO and IndexCount for instanced rendering batch setup.
+    /// Returns (0,0) if mesh isn't loaded yet or not found.
+    /// </summary>
+    public (uint vao, int indexCount) GetMeshInfo(string meshId)
+    {
+        // Check merged meshes first — single VAO with ALL submeshes for instancing
+        if (_mergedMeshes.TryGetValue(meshId, out var merged) && merged != null)
+        {
+            return (merged.VAO, merged.IndexCount);
+        }
+        // Fallback to loaded model parts[0]
+        if (_loadedModels.TryGetValue(meshId, out var model) && model.parts.Count > 0)
+        {
+            var mesh = model.parts[0].mesh;
+            return (mesh.VAO, mesh.IndexCount);
+        }
+        // Then check primitive meshes
+        if (_meshes.TryGetValue(meshId, out var primMesh) && primMesh != null)
+        {
+            return (primMesh.VAO, primMesh.IndexCount);
+        }
+        return (0, 0);
+    }
+
+    /// <summary>
+    /// Check if a meshId is a loaded GLB model (has per-material textures).
+    /// These should be rendered via Submit() not instancing.
+    /// </summary>
+    public bool IsLoadedModel(string meshId) => _loadedModels.ContainsKey(meshId);
+
+    /// <summary>
+    /// Trigger lazy loading of a mesh if not yet loaded. Call during scene setup.
+    /// </summary>
+    public void EnsureMeshLoaded(string meshId)
+    {
+        if (_meshes.ContainsKey(meshId) || _loadedModels.ContainsKey(meshId)) return;
+        // Submit with dummy data to trigger lazy load
+        Submit(meshId, "default", Vector3.Zero, Quaternion.Identity, Vector3.Zero, Vector4.Zero);
+    }
+
     public Vector2 WindowSize => new Vector2(_window.Size.X, _window.Size.Y);
 
     public void DrawUI(System.Numerics.Vector2 position, System.Numerics.Vector2 size, System.Numerics.Vector4 color)
@@ -978,6 +1080,8 @@ public class OpenGLRenderer : IRenderer
         _skyShader.SetUniform("uProj", _projection);
         _skyShader.SetUniform("uCameraPos", _cameraPos);
         _skyShader.SetUniform("uTime", _totalTime);
+        _skyShader.SetUniform("uNightFactor", NightDarkness);
+        _skyShader.SetUniform("uFogDensity", FogDensity);
         // Sun direction — matches key light in shader.frag for consistency
         _skyShader.SetUniform("uSunDir", Vector3.Normalize(new Vector3(0.5f, 0.8f, 0.3f)));
 
@@ -1010,6 +1114,9 @@ public class OpenGLRenderer : IRenderer
         var shader = _oceanShader ?? _shader; // fallback to default if ocean shader missing
         shader.Use();
         shader.SetUniform("uTime", _totalTime);
+        shader.SetUniform("uNightFactor", NightDarkness);
+        shader.SetUniform("uFogDensity", FogDensity);
+        shader.SetUniform("uSeaState", SeaState);
         shader.SetUniform("uView", _view);
         shader.SetUniform("uProj", _projection);
         shader.SetUniform("uPosition", pos);

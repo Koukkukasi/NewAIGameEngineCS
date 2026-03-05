@@ -11,7 +11,7 @@ public struct Dormant
     public float WakeTimer; // Current timer countdown
     public DormantVisualState VisualState;
 
-    public Dormant(float wakeRange = 15.0f, int roomId = -1, float wakeDelay = 0f)
+    public Dormant(float wakeRange = 120.0f, int roomId = -1, float wakeDelay = 0f)
     {
         IsAwake = false;
         WakeRange = wakeRange;

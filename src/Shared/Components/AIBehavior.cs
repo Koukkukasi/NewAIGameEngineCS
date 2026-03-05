@@ -60,6 +60,14 @@ namespace Shared.Components
         public float BraveryScore;       // High = pushes forward, Low = retreats
         public float AccuracyConfidence; // High = takes long shots, Low = gets close
         public float TeamworkScore;      // High = stays in formation, Low = flanks solo
+        
+        // 🧠 Advanced Survival Intelligence
+        public float DodgeCooldown;      // Cooldown between dodges
+        public float LastDamageTime;     // When last took damage
+        public float HealthAtEngageStart; // HP when started current fight
+        public int DodgeDirection;       // Learned dodge preference (-1 or 1)
+        public bool ShieldBrokenRetreat; // True = retreat when shield gone
+        public float EngagementScore;    // Track if current fight is going well
 
         public AIBehavior(AIState initialState = AIState.Searching, AIRole initialRole = AIRole.Hunter)
         {
@@ -91,6 +99,13 @@ namespace Shared.Components
             BraveryScore = 0.5f;
             AccuracyConfidence = 0.5f;
             TeamworkScore = 0.5f;
+            // Advanced Survival
+            DodgeCooldown = 0;
+            LastDamageTime = 0;
+            HealthAtEngageStart = 100;
+            DodgeDirection = 1;
+            ShieldBrokenRetreat = false;
+            EngagementScore = 0;
         }
     }
 }

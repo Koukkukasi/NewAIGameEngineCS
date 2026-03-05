@@ -48,6 +48,7 @@ public class GameEngine : IDisposable
     private Engine.ECS.Systems.EnemySpawnSystem _enemySpawnSystem = null!;
     private Engine.ECS.Systems.GameStateSystem _gameStateSystem = null!;
     private Engine.ECS.Systems.PickupSpawnSystem _pickupSpawnSystem = null!;
+    private Engine.ECS.Systems.QuestSystem _questSystem = null!;
 // Maritime systems removed (moved to MaritimeGame project) 
     
 
@@ -197,29 +198,51 @@ public class GameEngine : IDisposable
         // _pickupSystem moved to Game.Program
         // _progressionSystem moved to Game.Program
         // _lootSystem moved to Game.Program
-        _gameLogicSystem = new Engine.ECS.Systems.GameLogicSystem(_world, _input, _physicsSystem, _audio);
-        _enemySpawnSystem = new Engine.ECS.Systems.EnemySpawnSystem(_world);
-        _gameStateSystem = new Engine.ECS.Systems.GameStateSystem(_world);
-        _pickupSpawnSystem = new Engine.ECS.Systems.PickupSpawnSystem(_world);
+        if (!IsMaritimeMode)
+        {
+            _gameLogicSystem = new Engine.ECS.Systems.GameLogicSystem(_world, _input, _physicsSystem, _audio);
+            _enemySpawnSystem = new Engine.ECS.Systems.EnemySpawnSystem(_world);
+            _gameStateSystem = new Engine.ECS.Systems.GameStateSystem(_world);
+            _pickupSpawnSystem = new Engine.ECS.Systems.PickupSpawnSystem(_world);
+            _questSystem = new Engine.ECS.Systems.QuestSystem(_world);
+        }
         // _doorSystem moved to Game.Program
         // _pressurePlateSystem moved to Game.Program
 
         // Note: Systems will be added to _systems list in Program.cs/OnLoad for better visibility
         _systems.Clear();
-        _systems.Add(_projectileSystem); // PRE-PHYSICS ⚡
-        _systems.Add(_combatSystem);     // PRE-PHYSICS 🛡️
-        _systems.Add(_gameStateSystem);  // Round management & objectives 🏆
-        _systems.Add(_enemySpawnSystem); // Enemy spawning 👾
-        _systems.Add(_pickupSpawnSystem); // Pickup spawning 🎁
-        _systems.Add(_gameLogicSystem);  // AI & remaining logic 🧠
+        _systems.Add(_projectileSystem); // PRE-PHYSICS ⚡ (shared: maritime uses projectiles too)
+        
+        if (!IsMaritimeMode)
+        {
+            // RPG-only systems — maritime has its own systems registered in Program.cs
+            _systems.Add(_combatSystem);     // PRE-PHYSICS 🛡️
+            _systems.Add(_gameStateSystem);  // Round management & objectives 🏆
+            _systems.Add(_enemySpawnSystem); // Enemy spawning 👾
+            _systems.Add(_pickupSpawnSystem); // Pickup spawning 🎁
+            _systems.Add(_questSystem);      // Quest tracking (LOCKED portals) 📜
+            _systems.Add(_gameLogicSystem);  // AI & remaining logic 🧠
+        }
+        
         _systems.Add(_physicsSystem);
+        _systems.Add(new Engine.ECS.Systems.LifetimeSystem(_world)); // 🧹 Always clean up expired entities
         // _systems.Add(_playerSystem); // Restore WASD 🛡️
         _systems.Add(_cameraSystem); 
-        _systems.Add(_navigationSystem); // Add Navigation 🗺️
-        _systems.Add(_vfxSystem);
-        _systems.Add(_uiSystem); // Add UI System 📊
-        _systems.Add(new Engine.ECS.Systems.LivePromptSystem(_world, _input, _renderSystem)); 
-        _systems.Add(_debugSystem); 
+        
+        if (!IsMaritimeMode)
+        {
+            _systems.Add(_navigationSystem); // Add Navigation 🗺️
+            _systems.Add(_vfxSystem);
+        }
+        
+        _systems.Add(_uiSystem); // UI System 📊
+
+        if (!IsMaritimeMode)
+        {
+            _systems.Add(new Engine.ECS.Systems.LivePromptSystem(_world, _input, _renderSystem)); 
+        }
+        
+        _systems.Add(_debugSystem); // Debug overlay
 
         // Register Input Toggles
         if (_input != null)
@@ -231,10 +254,8 @@ public class GameEngine : IDisposable
                     if (key == Key.F3) _debugSystem.ShowOverlay = !_debugSystem.ShowOverlay;
                     if (key == Key.F4) _cameraSystem.IsFreeCam = !_cameraSystem.IsFreeCam;
                     if (key == Key.F5) _debugSystem.ShowMapGrid = !_debugSystem.ShowMapGrid;
+                    if (key == Key.F6) Engine.DevTools.AIVisualization.Instance.IsEnabled = !Engine.DevTools.AIVisualization.Instance.IsEnabled;
                     
-                    if (key == Key.Number1) RetargetCamera(0);
-                    if (key == Key.Number2) RetargetCamera(1);
-
                     if (key == Key.F11)
                     {
                         var nextState = (_window.WindowState == WindowState.Fullscreen) 
@@ -323,6 +344,7 @@ public class GameEngine : IDisposable
     public void Step(float dt)
     {
         // ⏱️ SLOW-MO KILL CAM — scale dt globally for dramatic effect
+        float realDt = dt; // Save REAL frame time before scaling (for FPS display)
         dt *= Shared.Components.BattleState.TimeScale;
         _gameLogicTime += dt;
         try
@@ -360,7 +382,15 @@ public class GameEngine : IDisposable
 
             foreach (var system in _systems)
             {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
                 system.Update(dt);
+                sw.Stop();
+                
+                // Log slow systems every 120 frames
+                if (FrameCount % 120 == 0 && sw.ElapsedMilliseconds >= 1)
+                {
+                    Console.WriteLine($"[PERF] {system.GetType().Name}: {sw.ElapsedMilliseconds}ms");
+                }
             }
 
             if (_resetTimer < 0) 
@@ -462,11 +492,6 @@ public class GameEngine : IDisposable
                 }
             }
 
-            if (_frameCount % 60 == 0) 
-            {
-                float fps = 1.0f / (dt > 0 ? dt : 0.016f);
-                Console.WriteLine($"[Heartbeat] Frame {_frameCount} | Systems: {_systems.Count} | FPS: {fps:F1}");
-            }
             _frameCount++; 
         }
         catch (Exception ex)
@@ -480,6 +505,8 @@ public class GameEngine : IDisposable
     {
         if (_renderer == null) return;
         
+        var renderSw = System.Diagnostics.Stopwatch.StartNew();
+        
         lock (_world)
         {
             OnRender?.Invoke(0.016); // Heartbeat Fix
@@ -490,11 +517,7 @@ public class GameEngine : IDisposable
             // 1. CLEAR (Ocean Sky Blue ☀️)
             _renderer.Clear(new System.Numerics.Vector4(0.15f, 0.30f, 0.55f, 1.0f));
 
-            // 2. GROUND GRID
-            if (!IsMaritimeMode)
-                _renderer.DrawGrid(_cameraPos);
-
-            // 3. ECS RENDERING
+            // 2. ECS RENDERING (ocean, ships, grid — all inside HDR pass)
             _renderSystem.Update(0.016f);
 
             // 3. DEBUG LASER EYES (Silenced to unclutter view 🔇)
@@ -505,12 +528,26 @@ public class GameEngine : IDisposable
             }
             */
 
-            // 4. UI & DEBUG OVERLAY (NUCLEAR TOP-LEVEL) ☢️
-            _debugSystem.Update(0.016f); // 3D Debug first
-            _uiSystem.Update(0.016f);    // UI last (Clobbers matrices) ☢️
+            // 4. UI & DEBUG OVERLAY — drawn here (after 3D scene), not in Step() ☢️
+            _debugSystem.Update(0.016f);
+            _uiSystem.IsRenderPhase = true;
+            _uiSystem.Update(0.016f);
+            _uiSystem.IsRenderPhase = false;
         }
+        
+        long renderMs = renderSw.ElapsedMilliseconds;
+        var swapSw = System.Diagnostics.Stopwatch.StartNew();
 
         _window.SwapBuffers();
+        
+        swapSw.Stop();
+        renderSw.Stop();
+        
+        // Log full frame breakdown every 120 frames
+        if (FrameCount % 120 == 0)
+        {
+            Console.WriteLine($"[PERF-FRAME] Render: {renderMs}ms | SwapBuffers: {swapSw.ElapsedMilliseconds}ms | Total: {renderSw.ElapsedMilliseconds}ms");
+        }
     }
 
     private void OnWindowResize(Vector2D<int> size)
@@ -771,23 +808,23 @@ public class GameEngine : IDisposable
     {
         // Spawn Visual Explosion (Flash + Particles) 💥
         
-        // 1. Flash Light
+        // 1. Flash Light — reduced scale (was radius * 2)
         _world.Create(
-            new Transform(position) { Scale = new Vector3(radius * 2) },
-            new MeshRenderer("sphere") { Color = new Vector4(color.X, color.Y, color.Z, 0.5f) },
-            new Lifetime(0.1f) // Instant flash
+            new Transform(position) { Scale = new Vector3(radius) },
+            new MeshRenderer("cube") { Color = new Vector4(color.X, color.Y, color.Z, 0.5f) },
+            new Lifetime(0.08f) // Instant flash
         );
 
-        // 2. Shockwave 🌊
+        // 2. Shockwave 🌊 — reduced scale (was radius * 3, caused giant white blobs)
         _world.Create(
             new Transform(position) { Scale = new Vector3(1.0f) },
-            new MeshRenderer("sphere") { Color = new Vector4(color.X, color.Y, color.Z, 0.3f) },
-            new Construction(new Vector3(radius * 3), 10.0f), // Expanding
-            new Lifetime(0.5f)
+            new MeshRenderer("cube") { Color = new Vector4(color.X, color.Y, color.Z, 0.2f) },
+            new Construction(new Vector3(radius * 0.5f), 10.0f), // Much smaller expansion
+            new Lifetime(0.15f) // Shorter lifetime
         );
 
-        // 3. Debris / Particles 🎇
-        int particleCount = (int)(radius * 5);
+        // 3. Debris / Particles 🎇 — CAPPED at 2 max for performance (was 5)
+        int particleCount = Math.Min((int)(radius), 2);
         for (int i = 0; i < particleCount; i++)
         {
             Vector3 velocity = new Vector3(
@@ -800,7 +837,7 @@ public class GameEngine : IDisposable
                 new Transform(position),
                 new MeshRenderer("cube") { Color = color },
                 new Particle(velocity, new Vector4(0, -9.8f, 0, 0), 0.5f + (float)_rnd.NextDouble() * 0.5f, 0),
-                new Lifetime(1.0f)
+                new Lifetime(0.4f) // Shorter lifetime
             );
         }
     }
@@ -878,10 +915,10 @@ public class GameEngine : IDisposable
             // Safe bet for consistent visuals regardless of rotation.
             _world.Create(
                 new Transform(spawnPos) { Scale = new Vector3(actualScale * 0.6f), Rotation = projRot }, 
-                new MeshRenderer("sphere") { Color = pColor }, // Restore SPHERE mesh 🔴
+                new MeshRenderer("sphere") { Color = pColor, ShaderId = "unlit" }, // Bright unlit projectile 🔴
                 new RigidBody(BodyType.Kinematic) { InitialVelocity = finalDir * actualSpeed }, 
                 new Collider(ColliderType.Sphere, new Vector3(actualScale)), 
-                new Projectile(ownerId, ownerEntityId, faction, actualDamage), 
+                new Projectile(ownerId, ownerEntityId, faction, actualDamage) { Velocity = finalDir * actualSpeed }, 
                 new Lifetime(lifetime) 
             );
         }
@@ -892,7 +929,7 @@ public class GameEngine : IDisposable
         float muzzleScale = actualScale * 2.0f + (projCount > 1 ? 0.5f : 0f); // Bigger flash for shotgun
         _world.Create(
             new Transform(spawnPos) { Scale = new Vector3(muzzleScale) },
-            new MeshRenderer("sphere") { Color = new Vector4(1, 0.9f, 0.4f, 1) }, // Bright Orange-Yellow
+            new MeshRenderer("sphere") { Color = new Vector4(1, 0.9f, 0.4f, 1), ShaderId = "unlit" }, // Bright unlit muzzle flash 🔥
             new Particle(Vector3.Zero, new Vector4(1, 0.5f, 0, 0), 0.12f, 0),
             new Lifetime(0.12f)
         );
@@ -905,6 +942,9 @@ public class GameEngine : IDisposable
         _resetTimer = 0.1f; // Trigger almost immediately
     }
 
+    // 🧬 PERSISTENT EXPERIENCE — Survives death/floor transitions (Roguelite!)
+    private static Dictionary<int, Experience> _savedExperience = new();
+
     public void TriggerReset()
     {
         _roundCount++;
@@ -912,6 +952,14 @@ public class GameEngine : IDisposable
 
         Console.WriteLine($"[Game] Resetting Arena for Round {_roundCount}... (Triggered via TriggerReset)");
         
+        // 🧬 SAVE PLAYER EXPERIENCE before world clear (Roguelite persistence!)
+        var expQuery = new QueryDescription().WithAll<Player, Experience>();
+        _world.Query(in expQuery, (ref Player p, ref Experience exp) =>
+        {
+            _savedExperience[p.PlayerId] = exp;
+            Console.WriteLine($"[Roguelite] Saved {p.Name} Level {exp.Level} ({exp.CurrentXP:F0}/{exp.RequiredXP:F0} XP)");
+        });
+
         // Clear all entities in world (Arch specific)
         _world.Clear();
         _gameLogicTime = 0; // Reset Timer 🛡️🔄
@@ -948,7 +996,12 @@ public class GameEngine : IDisposable
         
         // 1. Create Base Entity
         var agent = _world.Create(
-            new Shared.Components.Player { Name = name, PlayerId = clientId + 1, Speed = 40.0f, ShootCooldown = 0.5f, LastHealth = 100f },
+            new Shared.Components.Player { 
+                Name = name, PlayerId = clientId + 1, Speed = 40.0f, ShootCooldown = 0.5f, LastHealth = 100f,
+                // 🛡️ BORDERLANDS SHIELD — absorbs damage before health
+                ShieldCurrent = 50f, ShieldMax = 50f, ShieldRechargeRate = 10f, 
+                ShieldRechargeDelay = 3f, ShieldBrokenDelay = 5f 
+            },
             new Shared.Components.Health(100f),
             new Shared.Components.Transform { 
                 Position = new System.Numerics.Vector3(-1000, 2, -1000), // Off-screen initially
@@ -963,10 +1016,11 @@ public class GameEngine : IDisposable
             new Shared.Components.VFXComponent((clientId == 0) ? new System.Numerics.Vector4(1, 0, 0, 1) : new System.Numerics.Vector4(0, 0, 1, 1)),
             new Shared.Components.RigidBody(Shared.Components.BodyType.Dynamic, 2.0f),
             new Shared.Components.Collider(Shared.Components.ColliderType.Box, new System.Numerics.Vector3(2f)),
-            new Shared.Components.Faction { Type = (clientId == 0) ? FactionType.Red : FactionType.Blue }, // DISTINCT TEAMS 🔴🔵
+            new Shared.Components.Faction { Type = FactionType.Player }, // CO-OP: Both players same faction! 🤝
             new Shared.Components.AIBehavior { Aggressiveness = 1.0f, CurrentRole = role }, // ROLE ASSIGNED 🎭
-            new Shared.Components.Experience(), // RPG Leveling 🧪
-            new Shared.Components.WeaponTier(Shared.Components.WeaponType.Standard, 1) // Start at Level 1 🔫
+            _savedExperience.TryGetValue(clientId + 1, out var savedExp) 
+                ? savedExp : new Shared.Components.Experience(), // 🧬 Restore saved XP or start fresh
+            new Shared.Components.WeaponTier(Shared.Components.WeaponType.Standard, 1) // Weapons ALWAYS reset 🔫
         );
 
         // 2. Add LEGS (AIPath) 🦵
@@ -1000,18 +1054,35 @@ public class GameEngine : IDisposable
         if (Engine.Services.MapCreator.MapData == null) return;
 
         float tileSize = Engine.Services.MapCreator.TileSize;
+        var roomCenters = Engine.Services.MapCreator.RoomCenters;
 
         for (int i = 0; i < count; i++)
         {
-            int tX, tZ;
-            int attempts = 0;
-            do 
+            int tX = 0, tZ = 0;
+            bool foundRoom = false;
+            
+            // Try to find a random room tile
+            for (int attempts = 0; attempts < 300; attempts++)
             {
-                tX = _rnd.Next(1, Engine.Services.MapCreator.Width - 1);
-                tZ = _rnd.Next(1, Engine.Services.MapCreator.Height - 1);
-                attempts++;
-            } 
-            while (Engine.Services.MapCreator.MapData[tX, tZ] == 1 && attempts < 100);
+                tX = _rnd.Next(2, Engine.Services.MapCreator.Width - 2);
+                tZ = _rnd.Next(2, Engine.Services.MapCreator.Height - 2);
+                if (Engine.Services.MapCreator.MapData[tX, tZ] == 0 && 
+                    Engine.Services.MapCreator.IsRoomTile(tX, tZ))
+                {
+                    foundRoom = true;
+                    break;
+                }
+            }
+            
+            // Fallback: use a random room center directly
+            if (!foundRoom && roomCenters.Count > 0)
+            {
+                var center = roomCenters[_rnd.Next(roomCenters.Count)];
+                tX = (int)(center.X / tileSize);
+                tZ = (int)(center.Z / tileSize);
+                foundRoom = true;
+                Console.WriteLine($"[Treasure] ⚠️ Fallback: using room center ({tX},{tZ})");
+            }
 
             float terrainH = Engine.Services.MapCreator.Heights?[tX, tZ] ?? 0;
             Vector3 pos = new Vector3(tX * tileSize, terrainH + 1.5f, tZ * tileSize);
@@ -1020,8 +1091,8 @@ public class GameEngine : IDisposable
             Vector3 scale = new Vector3(tileSize * 0.75f);
             if (count == 1)
             {
-                scale = new Vector3(3.0f); // FIXED: Reasonable large objective size, not a monolith
-                pos.Y = 5.0f; // Raise it up so it's not buried
+                scale = new Vector3(3.0f);
+                pos.Y = 5.0f;
             }
 
             var diamond = _world.Create(
@@ -1031,12 +1102,13 @@ public class GameEngine : IDisposable
                     ShaderId = "default",
                     Color = new Vector4(0.0f, 1.0f, 1.0f, 1.0f) // Cyan 💎
                 },
-                // NO RIGIDBODY/COLLIDER - Prevents player sticking! 🛡️
-                new Shared.Components.Floating(pos.Y, 0.4f, 2.0f, 1.5f), // High-Performance Bobbing ✨
+                new Shared.Components.Floating(pos.Y, 0.4f, 2.0f, 1.5f),
                 new Shared.Components.Diamond { Value = count == 1 ? 100 : 10 }
             );
 
             _diamonds.Add(diamond);
+            bool isRoom = Engine.Services.MapCreator.IsRoomTile(tX, tZ);
+            Console.WriteLine($"[Treasure] 💎 Diamond at ({tX},{tZ}) Room={isRoom} RoomCenters={roomCenters.Count}");
         }
         Console.WriteLine($"[Game] Spawned {count} diamond(s)! 💎 Objective initialized.");
     }

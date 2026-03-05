@@ -1,5 +1,8 @@
 using System;
+using System.Linq;
+using System.Collections.Generic;
 using System.Numerics;
+using System.Diagnostics;
 using Arch.Core;
 using Shared.Components;
 using Silk.NET.Input;
@@ -12,12 +15,21 @@ namespace Engine.ECS.Systems
         private Rendering.IRenderer _renderer;
         public bool Enabled { get; set; } = true;
         
+        /// <summary>
+        /// When true, Update() will actually draw UI. When false, only logic runs.
+        /// Set to true before calling from Render(), false otherwise.
+        /// This prevents double-rendering when UISystem is in both _systems (Step) and Render().
+        /// </summary>
+        public bool IsRenderPhase { get; set; } = false;
+        
 
         
         // Mode Switch: If true, hides RPG elements (XP, Diamonds) and shows RTS/Naval info 🛳️
         public bool IsTacticalMode { get; set; } = false;
         // Tank Mode: If true, shows tank-specific HUD (Axis vs Allies) 🟢
         public bool IsTankMode { get; set; } = false;
+        // Maritime Mode: If true, skips RPG-only UI sections 🚢
+        public bool IsMaritimeMode { get; set; } = false;
 
         // --- 📡 RADAR RADAR SCANNER STATE ---
         private float _radarSweepAngle = 0;
@@ -25,23 +37,50 @@ namespace Engine.ECS.Systems
         private int _radarZoom = 2; // 1=close, 2=medium, 3=far
         private float _radarKeyDebounce = 0;
 
-        // FPS Counter
-        private float _fpsTimer = 0;
+        // FPS Counter — uses real wall-clock Stopwatch (immune to TimeScale)
+        private readonly Stopwatch _fpsStopwatch = Stopwatch.StartNew();
         private int _frameCount = 0;
         private float _displayFps = 0;
         private int _displayMeshes = 0;
 
+        // ⛳ Cached maritime query descriptions (avoids per-frame GC allocations)
+        private readonly QueryDescription _maritimeShipHpQuery;
+        private readonly QueryDescription _maritimeAircraftCountQuery;
+        private readonly QueryDescription _maritimeCameraQuery;
+        private readonly QueryDescription _maritimeRadarShipQuery;
+        private readonly QueryDescription _maritimeRadarAircraftQuery;
+        private readonly QueryDescription _maritimeRadarAtollQuery;
+        private readonly QueryDescription _maritimeHPBarShipQuery;
+        private readonly QueryDescription _maritimeHPBarCameraQuery;
+        private readonly QueryDescription _maritimeFollowLabelCamQuery;
 
         public UISystem(World world, Rendering.IRenderer renderer)
         {
             _world = world;
             _renderer = renderer;
+
+            // Initialise maritime query cache
+            _maritimeShipHpQuery         = new QueryDescription().WithAll<ShipComponent, Health, Faction>();
+            _maritimeAircraftCountQuery  = new QueryDescription().WithAll<AircraftComponent, Health>();
+            _maritimeCameraQuery         = new QueryDescription().WithAll<Camera, Transform, CameraFollow>();
+            _maritimeRadarShipQuery      = new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>();
+            _maritimeRadarAircraftQuery  = new QueryDescription().WithAll<AircraftComponent, Transform, Health>();
+            _maritimeRadarAtollQuery     = new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>();
+            _maritimeHPBarShipQuery      = new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>();
+            _maritimeHPBarCameraQuery    = new QueryDescription().WithAll<Camera, Transform, CameraFollow>();
+            _maritimeFollowLabelCamQuery = new QueryDescription().WithAll<Camera, Transform, CameraFollow>();
         }
 
         public void Update(float dt)
         {
-            if (!Enabled) return;
             Vector2 screen = _renderer.WindowSize;
+            if (!Enabled) return;
+            
+            // When called from Step() (via _systems list), IsRenderPhase is false → skip entirely.
+            // UISystem stays in _systems so Program.cs can find it via OfType<UISystem>().
+            // Actual drawing + FPS counting happens only when called from Render().
+            if (!IsRenderPhase) return;
+            
             if (screen.X <= 0 || screen.Y <= 0) return; 
 
 
@@ -79,6 +118,133 @@ namespace Engine.ECS.Systems
                     _drawText($"TIME: {roundTime:F1}s", new Vector2(screen.X / 2 + 200, 30), 1.8f, new Vector4(1, 1, 1, 0.9f));
                     _drawText($"HOSTILES: {enemyCount:D2}", new Vector2(screen.X / 2 - 150, 180), 2.0f, new Vector4(1, 0.5f, 0, 1));
                     _drawText("SIMULATION ACTIVE", new Vector2(screen.X / 2 - 280, 110), 2.5f, new Vector4(0, 1, 0.8f, 0.6f));
+
+                    // 📜 MINIQUESTS — Mirrored for both players!
+                    float questY = 330;
+                    float[] questXs = { 60, screen.X - 580 }; 
+                    var questQuery = new QueryDescription().WithAll<Miniquest>();
+                    bool anyMainIncomplete = false;
+
+                    _world.Query(in questQuery, (ref Miniquest q) =>
+                    {
+                        if (q.IsMainQuest && !q.IsCompleted) anyMainIncomplete = true;
+
+                        string qStatus = q.IsCompleted ? "[DONE]" : (q.IsMainQuest ? "[!]" : "[?]");
+                        string qLabel = q.IsMainQuest ? "MAIN QUEST" : "MINI QUEST";
+                        Vector4 qColor = q.IsCompleted ? new Vector4(0, 1, 0, 1) : (q.IsMainQuest ? new Vector4(1, 0.8f, 0, 1) : new Vector4(0.4f, 1, 0.4f, 1));
+                        
+                        foreach (float qX in questXs)
+                        {
+                            _drawText($"{qStatus} {qLabel}", new Vector2(qX, questY), 1.2f, qColor);
+                            _drawText(q.Description, new Vector2(qX, questY + 20), 1.0f, q.IsCompleted ? new Vector4(0.5f, 0.5f, 0.5f, 0.8f) : new Vector4(1, 1, 1, 0.9f));
+                            
+                            string progress = q.IsCompleted ? "COMPLETE" : $"{q.CurrentCount}/{q.TargetCount}";
+                            _drawText(progress, new Vector2(qX + 380, questY + 20), 1.0f, qColor);
+                        }
+                        
+                        questY += 60;
+                    });
+
+                    // 🏛️ PORTAL UNLOCKED BANNER
+                    if (!anyMainIncomplete)
+                    {
+                        float pulse = 0.5f + 0.5f * MathF.Sin((float)_fpsStopwatch.Elapsed.TotalSeconds * 5f);
+                        _drawText(">>> PORTAL UNLOCKED! FIND THE EXIT! <<<", new Vector2(screen.X / 2 - 400, 230), 2.0f, new Vector4(1, 1, 0, pulse));
+                    }
+
+                    // 🏰 DUNGEON FLOOR INDICATOR — prominent center display
+                    int dungeonFloor = GameStateSystem.DungeonDepth;
+                    float floorPulse = 0.8f + 0.2f * MathF.Sin((float)_fpsStopwatch.Elapsed.TotalSeconds * 2f);
+                    Vector4 floorColor = new Vector4(0.9f * floorPulse, 0.6f * floorPulse, 0.1f, 1.0f); // Gold pulsing
+                    _drawText($"FLOOR {dungeonFloor}", new Vector2(screen.X / 2 + 450, 30), 1.8f, floorColor);
+
+                    // 🏰 FLOOR TRANSITION EFFECT — full-screen flash when descending
+                    if (GameStateSystem.FloorTransitionTimer > 0)
+                    {
+                        GameStateSystem.FloorTransitionTimer -= dt;
+                        float alpha = Math.Clamp(GameStateSystem.FloorTransitionTimer / 3.0f, 0, 1);
+                        // Dark overlay
+                        _renderer.DrawUI(new Vector2(0, 0), screen, new Vector4(0, 0, 0, alpha * 0.6f));
+                        // Big FLOOR X banner
+                        string floorMsg = $"DESCENDING TO FLOOR {dungeonFloor}...";
+                        float bannerScale = 3.0f;
+                        float textW = floorMsg.Length * (8 * bannerScale + 2 * bannerScale);
+                        _drawText(floorMsg, new Vector2(screen.X / 2 - textW / 2, screen.Y / 2 - 30), bannerScale, new Vector4(1, 0.8f, 0.2f, alpha));
+                    }
+
+                    // 🗺️ DUNGEON MINIMAP — bottom-right corner
+                    {
+                        float mapSize = 450;
+                        float mapX = screen.X - mapSize - 15;
+                        float mapY = screen.Y - mapSize - 40;
+                        float mapPad = 4;
+                        
+                        // Background
+                        _renderer.DrawUI(new Vector2(mapX - mapPad, mapY - mapPad), 
+                            new Vector2(mapSize + mapPad * 2, mapSize + mapPad * 2), new Vector4(0.02f, 0.02f, 0.05f, 0.8f));
+                        
+                        // Draw maze walls from MapCreator data
+                        var mapData = Engine.Services.MapCreator.MapData;
+                        int mw = Engine.Services.MapCreator.Width;
+                        int mh = Engine.Services.MapCreator.Height;
+                        if (mapData != null && mw > 0 && mh > 0)
+                        {
+                            float cellW = mapSize / mw;
+                            float cellH = mapSize / mh;
+                            // Only draw walls (skip every Nth cell for performance on large maps)
+                            int step = Math.Max(1, mw / 80);
+                            for (int gx = 0; gx < mw; gx += step)
+                            {
+                                for (int gz = 0; gz < mh; gz += step)
+                                {
+                                    if (mapData[gx, gz] == 1) // Wall
+                                    {
+                                        _renderer.DrawUI(
+                                            new Vector2(mapX + gx * cellW, mapY + gz * cellH),
+                                            new Vector2(Math.Max(cellW * step, 1), Math.Max(cellH * step, 1)),
+                                            new Vector4(0.3f, 0.35f, 0.4f, 0.7f));
+                                    }
+                                }
+                            }
+                            
+                            float tileSize = Engine.Services.MapCreator.TileSize;
+                            
+                            // Draw players on minimap
+                            _world.Query(new QueryDescription().WithAll<Player, Transform>(), 
+                                (ref Player p, ref Transform pt) =>
+                            {
+                                float px = (pt.Position.X / tileSize) / mw * mapSize;
+                                float pz = (pt.Position.Z / tileSize) / mh * mapSize;
+                                Vector4 pColor = p.PlayerId == 1 
+                                    ? new Vector4(1, 0.2f, 0.2f, 1) : new Vector4(0.2f, 0.5f, 1, 1);
+                                _renderer.DrawUI(new Vector2(mapX + px - 3, mapY + pz - 3), new Vector2(6, 6), pColor);
+                            });
+                            
+                            // Draw enemies on minimap (small orange dots)
+                            _world.Query(new QueryDescription().WithAll<Enemy, Transform>(), 
+                                (ref Transform et) =>
+                            {
+                                float ex = (et.Position.X / tileSize) / mw * mapSize;
+                                float ez = (et.Position.Z / tileSize) / mh * mapSize;
+                                _renderer.DrawUI(new Vector2(mapX + ex - 2, mapY + ez - 2), new Vector2(4, 4), 
+                                    new Vector4(1, 0.5f, 0, 0.8f));
+                            });
+                            
+                            // Draw exit portal on minimap (bright gold diamond)
+                            _world.Query(new QueryDescription().WithAll<ExitPoint, Transform>(), 
+                                (ref ExitPoint ep, ref Transform et) =>
+                            {
+                                float ex = (et.Position.X / tileSize) / mw * mapSize;
+                                float ez = (et.Position.Z / tileSize) / mh * mapSize;
+                                float pulse = 0.7f + 0.3f * MathF.Sin((float)_fpsStopwatch.Elapsed.TotalSeconds * 4f);
+                                Vector4 exitColor = ep.IsActive 
+                                    ? new Vector4(1, 0.9f, 0, pulse) : new Vector4(0.5f, 0.5f, 0.5f, 0.5f);
+                                _renderer.DrawUI(new Vector2(mapX + ex - 4, mapY + ez - 4), new Vector2(8, 8), exitColor);
+                            });
+                        }
+                        
+                        _drawText("MAP", new Vector2(mapX, mapY - 16), 1.0f, new Vector4(0.8f, 0.7f, 0.3f, 0.8f));
+                    }
                 }
                 else if (IsTankMode)
                 {
@@ -308,6 +474,11 @@ namespace Engine.ECS.Systems
                                     BattleLogType.Hit      => new Vector4(0.9f, 0.9f, 0.6f, alpha),// Yellow for hits
                                     _ => new Vector4(0.7f, 0.7f, 0.7f, alpha)
                                 };
+                                // Fleet-based color override — RED fleet = warm red, BLU fleet = cool blue
+                                if (entry.Message.Contains("RED", StringComparison.OrdinalIgnoreCase))
+                                    entryColor = new Vector4(1f, 0.45f, 0.35f, alpha);
+                                else if (entry.Message.Contains("BLU", StringComparison.OrdinalIgnoreCase))
+                                    entryColor = new Vector4(0.4f, 0.75f, 1f, alpha);
                                 _drawText(entry.Message, new Vector2(logX + 10, entryY), 0.9f, entryColor);
                                 entryY += 16;
                             }
@@ -396,7 +567,7 @@ namespace Engine.ECS.Systems
                 }
 
                 // --- TRAINING PROGRESS PANEL (Center) 📊🧠 ---
-                if (!IsTacticalMode && !IsTankMode)
+                if (!IsTacticalMode && !IsTankMode && !IsMaritimeMode)
                 {
                     int totalKills = 0;
                     int totalDiamonds = 0;
@@ -433,7 +604,7 @@ namespace Engine.ECS.Systems
                 }
                 
                 // --- DORMANT ENEMY COUNTER 💤 ---
-                if (!IsTankMode)
+                if (!IsTankMode && !IsMaritimeMode)
                 {
                     int dormantCount = 0;
                     _world.Query(new QueryDescription().WithAll<Dormant>(), (ref Dormant d) => { if (!d.IsAwake) dormantCount++; });
@@ -539,7 +710,7 @@ namespace Engine.ECS.Systems
 
                 // 2.7 OVERHEAD SUMMARY (REDACTED - Information moved to Player Panels 🛰️)
 
-                // 3. OVERHEAD HEALTH BARS
+                // 3. OVERHEAD HEALTH BARS (aircraft, etc — anything with Health+Faction but NOT ShipComponent)
                 var overheadQuery = new QueryDescription().WithAll<Health, Faction, Transform>().WithNone<Player, ShipComponent>();
                 _world.Query(in overheadQuery, (Entity e, ref Health h, ref Faction f, ref Transform t) =>
                 {
@@ -554,9 +725,15 @@ namespace Engine.ECS.Systems
                     _renderer.DrawUI(oPos - new Vector2(2), new Vector2(oWidth + 4, oHeight + 4), new Vector4(0, 0, 0, 0.8f)); // Border
                     
                     float oPerc = Math.Clamp(h.Current / h.Max, 0, 1);
-                    Vector4 oCol = (f.Type == FactionType.Enemy) ? new Vector4(1, 0.4f, 0, 1) : new Vector4(0, 0.8f, 1, 1);
+                    // Faction-colored: Red fleet = orange-red, Blue fleet = cyan-blue, Enemy = orange
+                    Vector4 oCol = f.Type == FactionType.Red
+                        ? new Vector4(1.0f, 0.4f, 0.15f, 1)   // Red fleet: orange-red
+                        : f.Type == FactionType.Blue
+                            ? new Vector4(0.15f, 0.7f, 1.0f, 1) // Blue fleet: cyan-blue
+                            : new Vector4(1, 0.4f, 0, 1);        // Enemy: orange
                     _renderer.DrawUI(oPos, new Vector2(oWidth * oPerc, oHeight), oCol);
                 });
+
 
                 // 4. FLOATING WORLD TEXT (Damage Counters) ✨🔫
                 var floatingQuery = new QueryDescription().WithAll<FloatingText, Lifetime, Transform>();
@@ -701,18 +878,51 @@ namespace Engine.ECS.Systems
                     _drawText($"{ai.CurrentRole}", screenPos + new Vector2(-20, 0), 1.2f, color);
                     _drawText($"[{ai.CurrentState}]", screenPos + new Vector2(-30, 15), 1.0f, new Vector4(1, 1, 1, 0.8f));
                 });
-                // --- FPS COUNTER (Bottom Right) ---
-                _fpsTimer += dt;
-                _frameCount++;
-                if (_fpsTimer >= 0.5f)
+
+                // 👑 BOSS HEALTH BAR — Dark Souls style, top center of screen
                 {
-                    _displayFps = _frameCount / _fpsTimer;
-                    _fpsTimer = 0;
+                    float bossHP = 0, bossMaxHP = 0;
+                    string bossTypeName = "";
+                    _world.Query(new QueryDescription().WithAll<Enemy, Health>(), (ref Enemy e, ref Health h) =>
+                    {
+                        if (e.IsBoss && !h.IsDead)
+                        {
+                            bossHP = h.Current;
+                            bossMaxHP = h.Max;
+                            string[] names = { "Void Overlord", "Abyssal Titan", "Shadow Monarch", "Nether Colossus", "Phantom Warlord" };
+                            bossTypeName = names[GameStateSystem.DungeonDepth % names.Length];
+                        }
+                    });
+                    
+                    if (bossMaxHP > 0)
+                    {
+                        float barWidth = 700;
+                        float barX = (screen.X - barWidth) / 2;
+                        float barY = 30;
+                        float pct = Math.Clamp(bossHP / bossMaxHP, 0, 1);
+                        
+                        // Background
+                        _renderer.DrawUI(new Vector2(barX - 5, barY - 5), new Vector2(barWidth + 10, 50), new Vector4(0, 0, 0, 0.7f));
+                        // HP background
+                        _renderer.DrawUI(new Vector2(barX, barY + 25), new Vector2(barWidth, 16), new Vector4(0.15f, 0.02f, 0.02f, 1));
+                        // HP fill — crimson
+                        _renderer.DrawUI(new Vector2(barX, barY + 25), new Vector2(barWidth * pct, 16), new Vector4(0.9f, 0.1f, 0.1f, 1));
+                        // Boss name
+                        _drawText($"👑 {bossTypeName}  —  {(int)bossHP}/{(int)bossMaxHP} HP", new Vector2(barX + 10, barY + 2), 2.0f, new Vector4(1, 0.85f, 0.2f, 1));
+                    }
+                }
+
+                // FPS COUNTER — Stopwatch-based, runs once per frame (Render phase only)
+                _frameCount++;
+                double elapsed = _fpsStopwatch.Elapsed.TotalSeconds;
+                if (elapsed >= 0.5)
+                {
+                    _displayFps = (float)(_frameCount / elapsed);
+                    _fpsStopwatch.Restart();
                     _frameCount = 0;
                     _displayMeshes = 0;
                     _world.Query(new QueryDescription().WithAll<Transform>(), (ref Transform t) => { _displayMeshes++; });
                 }
-                
                 Vector2 fpsPos = new Vector2(screen.X - 260, screen.Y - 40);
                 _renderer.DrawUI(fpsPos, new Vector2(250, 30), new Vector4(0, 0, 0, 0.6f));
                 Vector4 fpsColor = _displayFps >= 30 ? new Vector4(0, 1, 0.5f, 1) :
@@ -747,9 +957,9 @@ namespace Engine.ECS.Systems
             string statDiamonds = $"D: {p.DiamondsCollected}";
 
             // --- PANEL BACKGROUND (Glassmorphism - Expanded) ---
-            _renderer.DrawUI(pos, new Vector2(600, 280), new Vector4(0, 0, 0, 0.6f)); // Shadow
-            _renderer.DrawUI(pos + new Vector2(2, 4), new Vector2(596, 272), new Vector4(0.05f, 0.05f, 0.15f, 0.95f)); // Body
-            _renderer.DrawUI(pos, new Vector2(12, 280), color); // Faction Accent
+            _renderer.DrawUI(pos, new Vector2(620, 420), new Vector4(0, 0, 0, 0.6f)); // Shadow
+            _renderer.DrawUI(pos + new Vector2(2, 4), new Vector2(616, 412), new Vector4(0.05f, 0.05f, 0.15f, 0.95f)); // Body
+            _renderer.DrawUI(pos, new Vector2(12, 420), color); // Faction Accent
 
             // 0. ROLE HEADER with BOTH stats
             _drawText($"ROLE: {role}", pos + new Vector2(45, 12), 2.2f, color);
@@ -765,62 +975,74 @@ namespace Engine.ECS.Systems
                 _drawText(statKills, pos + new Vector2(320, 12), 1.6f, new Vector4(1, 0.3f, 0.3f, 1));
             }
 
-            // 1. Health Bar + Numeric
+            // 1. SHIELD BAR (Borderlands-style — above health) 🛡️
+            if (p.ShieldMax > 0)
+            {
+                float shieldPerc = Math.Clamp(p.ShieldCurrent / p.ShieldMax, 0, 1);
+                Vector4 shieldColor = p.ShieldBroken 
+                    ? new Vector4(1, 0.2f, 0.2f, 0.8f)  // RED when broken
+                    : new Vector4(0.2f, 0.6f, 1, 1);     // CYAN normally
+                string shieldText = p.ShieldBroken 
+                    ? $"SHIELD: BROKEN!" 
+                    : $"SHIELD: {(int)p.ShieldCurrent}/{(int)p.ShieldMax}";
+                    
+                _drawText(shieldText, pos + new Vector2(45, 40), 1.4f, shieldColor);
+                _renderer.DrawUI(pos + new Vector2(45, 57), new Vector2(510, 14), new Vector4(0.02f, 0.05f, 0.12f, 1)); // BG
+                _renderer.DrawUI(pos + new Vector2(45, 57), new Vector2(510 * shieldPerc, 14), shieldColor); // Fill
+            }
+
+            // 2. Health Bar + Numeric
             float hpPerc = Math.Clamp(h.Current / h.Max, 0.01f, 1);
-            _drawText($"VITALITY: {(int)h.Current}/{(int)h.Max}", pos + new Vector2(45, 55), 1.8f, new Vector4(1, 1, 1, 0.9f));
-            _renderer.DrawUI(pos + new Vector2(45, 82), new Vector2(510, 20), new Vector4(0.1f, 0.02f, 0.02f, 1));
-            _renderer.DrawUI(pos + new Vector2(45, 82), new Vector2(510 * hpPerc, 20), color);
+            _drawText($"VITALITY: {(int)h.Current}/{(int)h.Max}", pos + new Vector2(45, 78), 1.8f, new Vector4(1, 1, 1, 0.9f));
+            _renderer.DrawUI(pos + new Vector2(45, 105), new Vector2(510, 20), new Vector4(0.1f, 0.02f, 0.02f, 1));
+            _renderer.DrawUI(pos + new Vector2(45, 105), new Vector2(510 * hpPerc, 20), color);
 
             // 2. Experience Bar + Level (RPG ONLY)
             if (!IsTacticalMode && _world.Has<Experience>(e))
             {
                 ref var exp = ref _world.Get<Experience>(e);
                 float xpPerc = Math.Clamp(exp.CurrentXP / exp.RequiredXP, 0.01f, 1);
-                _drawText($"LEVEL: {exp.Level} (XP: {(int)exp.CurrentXP}/{(int)exp.RequiredXP})", pos + new Vector2(45, 115), 1.5f, new Vector4(0, 1, 1, 0.9f));
-                _renderer.DrawUI(pos + new Vector2(45, 135), new Vector2(510, 12), new Vector4(0, 0.05f, 0.1f, 1));
-                _renderer.DrawUI(pos + new Vector2(45, 135), new Vector2(510 * xpPerc, 12), new Vector4(0, 1, 1, 1));
+                _drawText($"LEVEL: {exp.Level} (XP: {(int)exp.CurrentXP}/{(int)exp.RequiredXP})", pos + new Vector2(45, 135), 1.5f, new Vector4(0, 1, 1, 0.9f));
+                _renderer.DrawUI(pos + new Vector2(45, 155), new Vector2(510, 12), new Vector4(0, 0.05f, 0.1f, 1));
+                _renderer.DrawUI(pos + new Vector2(45, 155), new Vector2(510 * xpPerc, 12), new Vector4(0, 1, 1, 1));
             }
             else if (IsTacticalMode)
             {
                 // In Tactical mode, we can show coordinates or something else instead of XP
-                _drawText($"SECTOR: [{(int)t.Position.X}, {(int)t.Position.Z}]", pos + new Vector2(45, 115), 1.5f, new Vector4(0.8f, 0.8f, 0.8f, 0.7f));
+                _drawText($"SECTOR: [{(int)t.Position.X}, {(int)t.Position.Z}]", pos + new Vector2(45, 135), 1.5f, new Vector4(0.8f, 0.8f, 0.8f, 0.7f));
             }
             
             // 3. Weapon Display 🔫 (Consolidated)
             if (_world.Has<WeaponTier>(e))
             {
-                ref var wt = ref _world.Get<WeaponTier>(e); // Use Ref
-                string weaponName = wt.Type.ToString().ToUpper();
-                string tierStr = new string('I', wt.Tier); 
+                ref var wt = ref _world.Get<WeaponTier>(e);
                 
-                // Color code by tier
-                Vector4 wColor = wt.Tier switch {
-                    1 => new Vector4(0.8f, 0.8f, 0.8f, 1), 
-                    2 => new Vector4(0.2f, 1, 0.2f, 1),    
-                    3 => new Vector4(0.2f, 0.6f, 1, 1),    
-                    4 => new Vector4(0.8f, 0, 1, 1),       
-                    5 => new Vector4(1, 0.6f, 0, 1),       
-                    _ => Vector4.One
-                };
+                // 🎨 BORDERLANDS RARITY — Color-coded weapon name!
+                Vector4 wColor = wt.RarityColor;
+                string rarityBadge = wt.Rarity.ToString().ToUpper();
+                
+                // Rarity badge background
+                _renderer.DrawUI(pos + new Vector2(43, 178), new Vector2(90, 18), new Vector4(wColor.X * 0.3f, wColor.Y * 0.3f, wColor.Z * 0.3f, 0.8f));
+                _drawText(rarityBadge, pos + new Vector2(48, 180), 1.3f, wColor);
+                
+                // Weapon Display Name (proc-gen)
+                string displayName = !string.IsNullOrEmpty(wt.DisplayName) ? wt.DisplayName : wt.Type.ToString();
+                _drawText($"🔫 {displayName}", pos + new Vector2(140, 180), 1.5f, wColor);
 
-                // Main Weapon Text
-                _drawText($"WEAPON: {weaponName} {tierStr}", pos + new Vector2(45, 160), 1.6f, wColor);
-
-                // Tier Dots (Compact)
+                // Rarity Dots (use rarity color)
                 for (int i = 0; i < 5; i++)
                 {
-                    bool active = i < wt.Tier;
-                    Vector4 dotCol = active ? new Vector4(1, 1, 0, 1) : new Vector4(0.2f, 0.2f, 0.2f, 0.8f);
-                    _renderer.DrawUI(pos + new Vector2(400 + i * 25, 162), new Vector2(20, 12), dotCol);
+                    bool active = i < (int)wt.Rarity + 1;
+                    Vector4 dotCol = active ? wColor : new Vector4(0.2f, 0.2f, 0.2f, 0.8f);
+                    _renderer.DrawUI(pos + new Vector2(400 + i * 25, 182), new Vector2(20, 12), dotCol);
                 }
 
-                // Stats Line
-                // Stats Line
-                _drawText($"DMG: x{wt.DamageMultiplier:F1} | ROF: x{1.0f/wt.FireRateMultiplier:F1}", pos + new Vector2(45, 185), 1.2f, new Vector4(0.7f, 0.7f, 0.7f, 0.9f));
+                // Stats Line with rarity multiplier
+                _drawText($"DMG: x{wt.DamageMultiplier:F1} | ROF: x{1.0f/wt.FireRateMultiplier:F1}", pos + new Vector2(45, 205), 1.2f, new Vector4(0.7f, 0.7f, 0.7f, 0.9f));
             }
 
-            // 4. ACTIVE POWER-UPS (Dedicated Row) ⚡🛡️
-            Vector2 buffPos = pos + new Vector2(45, 215);
+            // 4. ACTIVE POWER-UPS (Dedicated Row) ⚡️🛡️
+            Vector2 buffPos = pos + new Vector2(45, 240);
             if (p.DamageBoostTimer > 0)
             {
                 _drawText($"⚔️ DMG: {p.DamageBoostTimer:F1}s", buffPos, 1.4f, new Vector4(1, 0.2f, 0, 1));
@@ -836,9 +1058,8 @@ namespace Engine.ECS.Systems
                _drawText($"🛡️ SHLD: {p.InvulnerabilityTimer:F1}s", buffPos, 1.4f, new Vector4(0.2f, 0.8f, 1, 1));
             }
 
-            // 5. Telemetry: Speed + Reward
-            // (Moved down to accommodate buffs)
-            _drawText($"SPD: {speed:F1}   NET: {p.CumulativeReward:F0}", pos + new Vector2(45, 245), 1.6f, new Vector4(0.8f, 0.8f, 1, 0.9f));
+            // 5. Telemetry: Speed + Reward (moved down to avoid overlap)
+            _drawText($"SPD: {speed:F1}   NET: {p.CumulativeReward:F0}", pos + new Vector2(45, 260), 1.4f, new Vector4(0.8f, 0.8f, 1, 0.9f));
             
             // 6. Recent Reward Indicator
             if (p.DisplayReward != 0)
@@ -846,9 +1067,127 @@ namespace Engine.ECS.Systems
                 string sign = p.DisplayReward > 0 ? "+" : "";
                 _drawText($"{sign}{p.DisplayReward:F0}", pos + new Vector2(480, 245), 1.8f, p.DisplayReward > 0 ? new Vector4(0, 1, 0, 1) : new Vector4(1, 0, 0, 1));
             }
+            
+            // 7. 🎲 PASSIVE STACKS — Risk of Rain 2 style!
+            int totalPassives = p.PassiveSearingRounds + p.PassiveArmorPlating + 
+                p.PassiveVampiricFangs + p.PassiveMomentum + p.PassiveCriticalEye + p.PassiveGlassCannon;
+            if (totalPassives > 0)
+            {
+                Vector2 passPos = pos + new Vector2(45, 285);
+                _drawText("PASSIVES:", passPos, 1.3f, new Vector4(0.7f, 0.7f, 0.7f, 0.9f));
+                passPos.X += 90;
+                
+                if (p.PassiveSearingRounds > 0)
+                    { _drawText($"SR:{p.PassiveSearingRounds}", passPos, 1.4f, new Vector4(1, 0.4f, 0.1f, 1)); passPos.X += 60; }
+                if (p.PassiveArmorPlating > 0)
+                    { _drawText($"AP:{p.PassiveArmorPlating}", passPos, 1.4f, new Vector4(0.5f, 0.5f, 0.8f, 1)); passPos.X += 60; }
+                if (p.PassiveVampiricFangs > 0)
+                    { _drawText($"VF:{p.PassiveVampiricFangs}", passPos, 1.4f, new Vector4(0.9f, 0.2f, 0.2f, 1)); passPos.X += 60; }
+                if (p.PassiveMomentum > 0)
+                    { _drawText($"MO:{p.PassiveMomentum}", passPos, 1.4f, new Vector4(0.2f, 0.8f, 1, 1)); passPos.X += 60; }
+                if (p.PassiveCriticalEye > 0)
+                    { _drawText($"CE:{p.PassiveCriticalEye}", passPos, 1.4f, new Vector4(1, 1, 0.2f, 1)); passPos.X += 60; }
+                if (p.PassiveGlassCannon > 0)
+                    { _drawText($"GC:{p.PassiveGlassCannon}", passPos, 1.4f, new Vector4(1, 0.2f, 0.8f, 1)); passPos.X += 60; }
+            }
+            
+            // 8. 🎯 COMBO KILL COUNTER (right side, prominent)
+            if (p.ComboKills > 0)
+            {
+                Vector4 comboColor = p.ComboKills >= 10 ? new Vector4(1, 0, 0.8f, 1)
+                    : p.ComboKills >= 5 ? new Vector4(1, 0.5f, 0, 1)
+                    : p.ComboKills >= 3 ? new Vector4(1, 1, 0, 1)
+                    : new Vector4(0.8f, 0.8f, 0.8f, 0.6f);
+                string comboLabel = p.ComboKills >= 10 ? "GODLIKE!" 
+                    : p.ComboKills >= 5 ? "RAMPAGE!" 
+                    : p.ComboKills >= 3 ? "COMBO!" : "";
+                _drawText($"KILLS:{p.ComboKills} {comboLabel}", pos + new Vector2(380, 260), 
+                    p.ComboKills >= 5 ? 1.8f : 1.4f, comboColor);
+            }
+            
+            // 9. 🧠 AI BRAIN SUMMARY (always visible)
+            if (_world.Has<AIBehavior>(e))
+            {
+                var aiBrain = _world.Get<AIBehavior>(e);
+                _drawText($"BRV:{aiBrain.BraveryScore:F2} DST:{aiBrain.PreferredEngageDistance:F0}u", 
+                    pos + new Vector2(45, 315), 1.3f, new Vector4(0.4f, 1, 0.6f, 0.9f));
+                _drawText($"K:{aiBrain.KillsThisLife} D:{aiBrain.DeathsTotal} {aiBrain.CurrentRole}",
+                    pos + new Vector2(45, 335), 1.3f, new Vector4(0.6f, 0.8f, 1, 0.8f));
+            }
+            
+            // 10. PRESS I FOR INVENTORY
+            _drawText("PRESS I FOR INVENTORY", pos + new Vector2(45, 395), 1.0f, new Vector4(0.4f, 0.4f, 0.4f, 0.5f));
+            
+            // 📦 Feature #48: INVENTORY SCREEN (I key)
+            if (p.ShowInventory)
+            {
+                float invX = 200, invY = 80;
+                float lineH = 20;
+                
+                // Background panel (dark)
+                for (int bgY = 0; bgY < 22; bgY++)
+                    _drawText("                              ", new Vector2(invX - 5, invY + bgY * lineH - 5), 1.5f, new Vector4(0, 0, 0, 0.7f));
+                
+                // Title
+                _drawText("INVENTORY", new Vector2(invX + 60, invY), 2.0f, new Vector4(1, 0.9f, 0.3f, 1));
+                invY += lineH * 2;
+                
+                // Weapon
+                string weaponName = "STANDARD";
+                Vector4 rarityColor = new Vector4(0.8f, 0.8f, 0.8f, 1);
+                if (_world.Has<WeaponTier>(e))
+                {
+                    var wt = _world.Get<WeaponTier>(e);
+                    weaponName = wt.DisplayName ?? wt.Type.ToString().ToUpper();
+                    rarityColor = wt.Rarity switch {
+                        WeaponRarity.Common => new Vector4(0.5f, 0.5f, 0.5f, 1),
+                        WeaponRarity.Uncommon => new Vector4(0.3f, 1, 0.3f, 1),
+                        WeaponRarity.Rare => new Vector4(0.3f, 0.5f, 1, 1),
+                        WeaponRarity.Epic => new Vector4(0.8f, 0.3f, 1, 1),
+                        WeaponRarity.Legendary => new Vector4(1, 0.8f, 0, 1),
+                        _ => new Vector4(0.8f, 0.8f, 0.8f, 1)
+                    };
+                }
+                _drawText($"WEAPON {weaponName}", new Vector2(invX, invY), 1.5f, rarityColor);
+                invY += lineH * 1.5f;
+                
+                // Passives
+                _drawText("PASSIVES", new Vector2(invX, invY), 1.5f, new Vector4(0.6f, 1, 0.6f, 1));
+                invY += lineH;
+                if (p.PassiveCriticalEye > 0) { _drawText($"  CRITICAL EYE X{p.PassiveCriticalEye}", new Vector2(invX, invY), 1.3f, new Vector4(1, 1, 0.2f, 1)); invY += lineH; }
+                if (p.PassiveVampiricFangs > 0) { _drawText($"  VAMPIRIC FANGS X{p.PassiveVampiricFangs}", new Vector2(invX, invY), 1.3f, new Vector4(1, 0.2f, 0.2f, 1)); invY += lineH; }
+                if (p.PassiveArmorPlating > 0) { _drawText($"  ARMOR PLATING X{p.PassiveArmorPlating}", new Vector2(invX, invY), 1.3f, new Vector4(0.5f, 0.8f, 1, 1)); invY += lineH; }
+                if (p.PassiveSearingRounds > 0) { _drawText($"  SEARING ROUNDS X{p.PassiveSearingRounds}", new Vector2(invX, invY), 1.3f, new Vector4(1, 0.6f, 0, 1)); invY += lineH; }
+                if (p.PassiveGlassCannon > 0) { _drawText($"  GLASS CANNON X{p.PassiveGlassCannon}", new Vector2(invX, invY), 1.3f, new Vector4(1, 0.2f, 0.8f, 1)); invY += lineH; }
+                if (p.PassiveMomentum > 0) { _drawText($"  MOMENTUM X{p.PassiveMomentum}", new Vector2(invX, invY), 1.3f, new Vector4(0.3f, 1, 1, 1)); invY += lineH; }
+                if (p.PassiveCriticalEye + p.PassiveVampiricFangs + p.PassiveArmorPlating + p.PassiveSearingRounds + p.PassiveGlassCannon + p.PassiveMomentum == 0)
+                { _drawText("  NONE", new Vector2(invX, invY), 1.3f, new Vector4(0.5f, 0.5f, 0.5f, 1)); invY += lineH; }
+                invY += lineH * 0.5f;
+                
+                // Stats
+                _drawText("STATS", new Vector2(invX, invY), 1.5f, new Vector4(1, 0.8f, 0.4f, 1));
+                invY += lineH;
+                _drawText($"  SPEED {p.Speed:F0}", new Vector2(invX, invY), 1.3f, new Vector4(0.8f, 0.8f, 0.8f, 1)); invY += lineH;
+                _drawText($"  SHIELD {(int)p.ShieldCurrent}/{(int)p.ShieldMax}", new Vector2(invX, invY), 1.3f, new Vector4(0.3f, 0.6f, 1, 1)); invY += lineH;
+                _drawText($"  COMBO {p.ComboKills}X", new Vector2(invX, invY), 1.3f, new Vector4(1, 1, 0, 1)); invY += lineH;
+                invY += lineH * 0.5f;
+                
+                // AI Brain
+                if (_world.Has<AIBehavior>(e))
+                {
+                    var ai = _world.Get<AIBehavior>(e);
+                    _drawText("AI BRAIN", new Vector2(invX, invY), 1.5f, new Vector4(0.4f, 1, 0.4f, 1));
+                    invY += lineH;
+                    _drawText($"  BRAVERY {ai.BraveryScore:F2}", new Vector2(invX, invY), 1.3f, new Vector4(1, 0.5f, 0, 1)); invY += lineH;
+                    _drawText($"  CONFIDENCE {ai.AccuracyConfidence:F2}", new Vector2(invX, invY), 1.3f, new Vector4(0.8f, 0.8f, 0, 1)); invY += lineH;
+                    _drawText($"  ENGAGE DIST {ai.PreferredEngageDistance:F0}U", new Vector2(invX, invY), 1.3f, new Vector4(0.5f, 0.8f, 1, 1)); invY += lineH;
+                    _drawText($"  KILLS {ai.KillsThisLife} DEATHS {ai.DeathsTotal}", new Vector2(invX, invY), 1.3f, new Vector4(0.8f, 0.8f, 0.8f, 1)); invY += lineH;
+                    _drawText($"  ROLE {ai.CurrentRole}", new Vector2(invX, invY), 1.3f, new Vector4(0.6f, 1, 0.8f, 1)); invY += lineH;
+                }
+                
+                _drawText("PRESS I TO CLOSE", new Vector2(invX + 30, invY + lineH), 1.2f, new Vector4(0.5f, 0.5f, 0.5f, 0.7f));
+            }
         }
-
-        // --- 📟 GEOMETRIC SEGMENT FONT (Arcade Mode) ---
         private static readonly System.Collections.Generic.Dictionary<char, ushort> _font = new()
         {
             {'0', 0b111_101_101_101_111}, {'1', 0b010_010_010_010_010}, {'2', 0b111_001_111_100_111},
@@ -1013,7 +1352,7 @@ namespace Engine.ECS.Systems
             int bbTotal = 0, cvTotal = 0, caTotal = 0, ddTotal = 0, tbTotal = 0, ssTotal = 0;
             float totalHP = 0, totalMaxHP = 0;
             
-            _world.Query(new QueryDescription().WithAll<ShipComponent, Health, Faction>(), 
+            _world.Query(in _maritimeShipHpQuery, 
                 (ref ShipComponent ship, ref Health h, ref Faction f) =>
             {
                 if (f.Type != faction) return;
@@ -1032,7 +1371,7 @@ namespace Engine.ECS.Systems
             
             // Count active aircraft ✈️
             int aircraftCount = 0;
-            _world.Query(new QueryDescription().WithAll<AircraftComponent, Health>(), 
+            _world.Query(in _maritimeAircraftCountQuery, 
                 (ref AircraftComponent ac, ref Health ah) =>
             {
                 if (ac.Faction == faction && !ah.IsDead) aircraftCount++;
@@ -1192,6 +1531,30 @@ namespace Engine.ECS.Systems
             _renderer.DrawUI(radarCenter - new Vector2(radarRadius, 0.5f), new Vector2(radarRadius * 2, 1), new Vector4(0, 0.25f, 0.35f, 0.15f));
             _renderer.DrawUI(radarCenter - new Vector2(0.5f, radarRadius), new Vector2(1, radarRadius * 2), new Vector4(0, 0.25f, 0.35f, 0.15f));
 
+            // 3b. 500m GRID LINES on radar 🗺️
+            {
+                float gridSpacing = 500.0f;
+                float pixelsPerUnit = radarRadius / radarRange;
+                Vector4 gridCol = new Vector4(0, 0.3f, 0.4f, 0.12f);
+                // We don't know camera center yet, so draw grid centered on radar
+                // Grid lines at fixed world intervals — offset by camera position calculated later
+                // For now, draw uniform grid lines across the radar
+                int lineCount = (int)(radarRange / gridSpacing) * 2 + 1;
+                float halfRange = radarRange;
+                for (int i = -lineCount; i <= lineCount; i++)
+                {
+                    float worldOffset = i * gridSpacing;
+                    float px = worldOffset * pixelsPerUnit;
+                    if (MathF.Abs(px) > radarRadius) continue;
+                    // Vertical line
+                    float lineTop = MathF.Sqrt(MathF.Max(0, radarRadius * radarRadius - px * px));
+                    _renderer.DrawUI(radarCenter + new Vector2(px - 0.5f, -lineTop), new Vector2(1, lineTop * 2), gridCol);
+                    // Horizontal line
+                    float lineLeft = MathF.Sqrt(MathF.Max(0, radarRadius * radarRadius - px * px));
+                    _renderer.DrawUI(radarCenter + new Vector2(-lineLeft, px - 0.5f), new Vector2(lineLeft * 2, 1), gridCol);
+                }
+            }
+
             // 4. Sweeper
             _radarSweepAngle += dt * 2.0f;
             if (_radarSweepAngle > MathF.PI * 2) _radarSweepAngle -= MathF.PI * 2;
@@ -1208,7 +1571,7 @@ namespace Engine.ECS.Systems
             Vector3 camPos = Vector3.Zero;
             bool foundCenter = false;
             
-            _world.Query(new QueryDescription().WithAll<Camera, Transform, CameraFollow>(), (ref Transform camT, ref CameraFollow follow) => {
+            _world.Query(in _maritimeCameraQuery, (ref Transform camT, ref CameraFollow follow) => {
                 if (foundCenter) return;
                 
                 camPos = camT.Position;
@@ -1234,7 +1597,7 @@ namespace Engine.ECS.Systems
             Quaternion camRotInverse = Quaternion.CreateFromRotationMatrix(viewMat);
             
             // 6. Ship blips — colored by FACTION
-            _world.Query(new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>(), 
+            _world.Query(in _maritimeRadarShipQuery, 
                 (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref Faction f) =>
             {
                 if (h.IsDead) return;
@@ -1281,7 +1644,7 @@ namespace Engine.ECS.Systems
             });
             
             // 6b. Aircraft blips ✈️ — small bright markers
-            _world.Query(new QueryDescription().WithAll<AircraftComponent, Transform, Health>(), 
+            _world.Query(in _maritimeRadarAircraftQuery, 
                 (ref AircraftComponent ac, ref Transform t, ref Health h) =>
             {
                 if (h.IsDead) return;
@@ -1304,7 +1667,7 @@ namespace Engine.ECS.Systems
                 _renderer.DrawUI(blipPos - new Vector2(2), new Vector2(4), col);  // Small blip
             });
             // 6c. Atoll markers 🏝️ — always visible, clamped to edge if out of range
-            _world.Query(new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>(), 
+            _world.Query(in _maritimeRadarAtollQuery, 
                 (ref ShipComponent ship, ref Transform t, ref Health h, ref Faction f) =>
             {
                 if (ship.Role != ShipRole.Atoll) return;
@@ -1364,15 +1727,15 @@ namespace Engine.ECS.Systems
         {
             // Determine which entity is currently followed
             Entity followedEntity = Entity.Null;
-            _world.Query(new QueryDescription().WithAll<Camera, Transform, CameraFollow>(), (ref CameraFollow follow) =>
+            _world.Query(in _maritimeHPBarCameraQuery, (ref CameraFollow follow) =>
             {
                 followedEntity = follow.Target;
             });
 
-            _world.Query(new QueryDescription().WithAll<ShipComponent, Transform, Health, Faction>(), 
+            _world.Query(in _maritimeHPBarShipQuery, 
                 (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref Faction f) =>
             {
-                if (h.IsDead) return;
+                if (h.IsDead || ship.IsSinking) return; // No HP bar for dead/sinking ships
                 if (ship.IsSubmerged) return; // No HP bar for hidden subs
 
                 // Project to screen
@@ -1384,33 +1747,60 @@ namespace Engine.ECS.Systems
 
                 float hpPct = Math.Clamp(h.Current / h.Max, 0, 1);
                 
-                // Bar dimensions scale with ship importance
+                // Bar dimensions — tiny to avoid covering ship models
                 float barWidth = ship.Type switch
                 {
-                    ShipType.Battleship => 80.0f,
-                    ShipType.Carrier => 80.0f,
-                    ShipType.Cruiser => 60.0f,
-                    ShipType.Destroyer => 45.0f,
-                    _ => 35.0f
+                    ShipType.Battleship => 20.0f,
+                    ShipType.Carrier => 20.0f,
+                    ShipType.Cruiser => 16.0f,
+                    ShipType.Destroyer => 12.0f,
+                    _ => 10.0f
                 };
-                float barHeight = 6.0f;
+                float barHeight = 2.0f;
                 float halfW = barWidth / 2;
+                screenPos.Y += 20; // Push bar well below the ship model
 
-                // Background (dark)
+                // === FACTION-COLORED HP BARS ===
+                // Red fleet: warm red/orange tones. Blue fleet: cool blue/cyan tones.
+                bool isRed = f.Type == FactionType.Red;
+
+                // Background (dark, with faction tint)
+                Vector4 bgTint = isRed
+                    ? new Vector4(0.15f, 0.02f, 0.02f, 0.75f)  // Dark red bg
+                    : new Vector4(0.02f, 0.05f, 0.15f, 0.75f); // Dark blue bg
                 _renderer.DrawUI(new Vector2(screenPos.X - halfW - 1, screenPos.Y - 1), 
-                    new Vector2(barWidth + 2, barHeight + 2), new Vector4(0, 0, 0, 0.6f));
+                    new Vector2(barWidth + 2, barHeight + 2), bgTint);
 
-                // HP fill (green → yellow → red)
+                // HP fill: faction-tinted, dims at low HP
                 Vector4 hpColor;
-                if (hpPct > 0.6f)
-                    hpColor = new Vector4(0.1f, 0.85f, 0.2f, 0.85f); // Green
-                else if (hpPct > 0.3f)
-                    hpColor = new Vector4(1.0f, 0.85f, 0.0f, 0.85f); // Yellow
+                if (isRed)
+                {
+                    // Red fleet: bright orange-red (full HP) → dark red (low HP)
+                    hpColor = hpPct > 0.6f
+                        ? new Vector4(1.0f, 0.45f, 0.15f, 0.9f)   // Orange-red (healthy)
+                        : hpPct > 0.3f
+                            ? new Vector4(0.9f, 0.25f, 0.1f, 0.9f) // Red (damaged)
+                            : new Vector4(0.6f, 0.1f, 0.05f, 0.9f); // Dark red (critical)
+                }
                 else
-                    hpColor = new Vector4(1.0f, 0.15f, 0.1f, 0.9f);  // Red
+                {
+                    // Blue fleet: bright cyan-blue (full HP) → dark blue (low HP)
+                    hpColor = hpPct > 0.6f
+                        ? new Vector4(0.15f, 0.75f, 1.0f, 0.9f)   // Bright cyan (healthy)
+                        : hpPct > 0.3f
+                            ? new Vector4(0.1f, 0.5f, 0.9f, 0.9f)  // Blue (damaged)
+                            : new Vector4(0.05f, 0.25f, 0.6f, 0.9f); // Dark blue (critical)
+                }
 
                 _renderer.DrawUI(new Vector2(screenPos.X - halfW, screenPos.Y), 
                     new Vector2(barWidth * hpPct, barHeight), hpColor);
+
+                // Faction accent strip on left edge (always visible as a quick ID color)
+                Vector4 accentColor = isRed
+                    ? new Vector4(1.0f, 0.3f, 0.15f, 1.0f)
+                    : new Vector4(0.2f, 0.6f, 1.0f, 1.0f);
+                _renderer.DrawUI(new Vector2(screenPos.X - halfW - 1, screenPos.Y - 1),
+                    new Vector2(2, barHeight + 2), accentColor);
 
                 // ⭐ Flagship marker
                 if (ship.Role == ShipRole.Flagship)
@@ -1419,13 +1809,46 @@ namespace Engine.ECS.Systems
                         new Vector4(1.0f, 0.9f, 0.2f, 1.0f));
                 }
 
-                // 🚢 SHIP NAME LABEL — only above the currently selected/followed ship
+                // 🌊 SUBMARINE X MARKER — visible crosshair when submerged
+                if (ship.Type == ShipType.Submarine && ship.IsSubmerged)
+                {
+                    Vector4 xColor = isRed 
+                        ? new Vector4(1.0f, 0.4f, 0.3f, 0.9f) 
+                        : new Vector4(0.3f, 0.8f, 1.0f, 0.9f);
+                    float xSize = 12;
+                    // Draw X as two crossing lines using thin rectangles
+                    for (int xi = 0; xi < (int)xSize; xi++)
+                    {
+                        _renderer.DrawUI(new Vector2(screenPos.X - xSize + xi * 2, screenPos.Y - xSize + xi * 2), 
+                            new Vector2(3, 3), xColor);
+                        _renderer.DrawUI(new Vector2(screenPos.X + xSize - xi * 2, screenPos.Y - xSize + xi * 2), 
+                            new Vector2(3, 3), xColor);
+                    }
+                    _drawText("SUB", new Vector2(screenPos.X - 12, screenPos.Y + 14), 0.9f, xColor);
+                }
+
+                // 🚢 SHIP NAME LABEL — show type + fleet on ALL ships
+                string shipTypeName = ship.Type switch
+                {
+                    ShipType.Battleship => "BB",
+                    ShipType.Carrier => "CV",
+                    ShipType.Cruiser => "CA",
+                    ShipType.Destroyer => "DD",
+                    ShipType.TorpedoBoat => "TB",
+                    ShipType.Submarine => "SS",
+                    _ => "??"
+                };
+                string fleetTag = f.Type == FactionType.Red ? "RED" : "BLU";
+                Vector4 tagColor = f.Type == FactionType.Red 
+                    ? new Vector4(1.0f, 0.4f, 0.3f, 0.85f) 
+                    : new Vector4(0.3f, 0.7f, 1.0f, 0.85f);
+
                 if (e == followedEntity)
                 {
-                    string shipName = ship.Type.ToString().ToUpper();
-                    if (ship.Role == ShipRole.Flagship) shipName = "★ " + shipName + " ★";
-                    string fleetName = f.Type == FactionType.Red ? "RED" : "BLU";
-                    string fullLabel = $"{fleetName} {shipName}";
+                    // Enhanced label for followed ship
+                    string fullLabel = ship.Role == ShipRole.Flagship 
+                        ? $"★ {fleetTag} {ship.Type.ToString().ToUpper()} ★"
+                        : $"{fleetTag} {ship.Type.ToString().ToUpper()}";
                     float labelWidth = fullLabel.Length * 9 + 12;
                     
                     // Label background
@@ -1433,19 +1856,24 @@ namespace Engine.ECS.Systems
                         new Vector2(labelWidth, 20), new Vector4(0.02f, 0.03f, 0.08f, 0.85f));
                     
                     // Label border (faction color)
-                    Vector4 borderColor = f.Type == FactionType.Red 
-                        ? new Vector4(1.0f, 0.3f, 0.2f, 0.9f) 
-                        : new Vector4(0.3f, 0.6f, 1.0f, 0.9f);
                     _renderer.DrawUI(new Vector2(screenPos.X - labelWidth / 2, screenPos.Y - 35), 
-                        new Vector2(labelWidth, 2), borderColor);
+                        new Vector2(labelWidth, 2), tagColor);
                     
                     // Label text
                     _drawText(fullLabel, new Vector2(screenPos.X - labelWidth / 2 + 6, screenPos.Y - 31), 
-                        1.2f, borderColor);
+                        1.2f, tagColor);
                     
                     // Selection brackets ▸ ◂ flanking the HP bar
-                    _drawText("▸", new Vector2(screenPos.X - halfW - 18, screenPos.Y - 2), 1.6f, borderColor);
-                    _drawText("◂", new Vector2(screenPos.X + halfW + 6, screenPos.Y - 2), 1.6f, borderColor);
+                    _drawText(".", new Vector2(screenPos.X - halfW - 18, screenPos.Y - 2), 1.6f, tagColor);
+                    _drawText(".", new Vector2(screenPos.X + halfW + 6, screenPos.Y - 2), 1.6f, tagColor);
+                }
+                else
+                {
+                    // Compact label for all other ships: "RED BB" or "BLU DD"
+                    string compactLabel = $"{fleetTag} {shipTypeName}";
+                    float labelW = compactLabel.Length * 7 + 4;
+                    _drawText(compactLabel, new Vector2(screenPos.X - labelW / 2, screenPos.Y - 18), 
+                        0.9f, tagColor);
                 }
             });
         }
@@ -1486,6 +1914,12 @@ namespace Engine.ECS.Systems
                 if (age > 8) color.W *= 0.4f;
                 else if (age > 5) color.W *= 0.7f;
 
+                // Fleet-based color override — RED fleet = warm red, BLU fleet = cool blue
+                if (entry.Message.Contains("RED", StringComparison.OrdinalIgnoreCase))
+                    color = new Vector4(1f, 0.45f, 0.35f, color.W);
+                else if (entry.Message.Contains("BLU", StringComparison.OrdinalIgnoreCase))
+                    color = new Vector4(0.4f, 0.75f, 1f, color.W);
+
                 _drawText(entry.Message, new Vector2(logX + 8, logY + 6 + i * 18), 1.2f, color);
             }
         }
@@ -1496,7 +1930,7 @@ namespace Engine.ECS.Systems
         private void _drawFollowingLabel(Vector2 screen)
         {
             Entity followTarget = Entity.Null;
-            _world.Query(new QueryDescription().WithAll<Camera, Transform, CameraFollow>(), (ref CameraFollow follow) =>
+            _world.Query(in _maritimeFollowLabelCamQuery, (ref CameraFollow follow) =>
             {
                 followTarget = follow.Target;
             });
@@ -1540,10 +1974,11 @@ namespace Engine.ECS.Systems
             }
 
             // Controls hint at bottom
-            _renderer.DrawUI(new Vector2(10, screen.Y - 65), new Vector2(220, 60), new Vector4(0.02f, 0.03f, 0.08f, 0.7f));
+            _renderer.DrawUI(new Vector2(10, screen.Y - 80), new Vector2(220, 75), new Vector4(0.02f, 0.03f, 0.08f, 0.7f));
             _drawText("1/2: FLEET  |  M: MAP", new Vector2(15, screen.Y - 60), 1.0f, new Vector4(0.5f, 0.7f, 0.9f, 0.8f));
             _drawText("TAB/←/→: CYCLE SHIPS", new Vector2(15, screen.Y - 45), 1.0f, new Vector4(0.5f, 0.7f, 0.9f, 0.8f));
             _drawText("F: CYCLE AIRCRAFT ✈", new Vector2(15, screen.Y - 30), 1.0f, new Vector4(0.9f, 0.8f, 0.3f, 0.8f));
+            _drawText("X: CYCLE SUBS 🌊", new Vector2(15, screen.Y - 15), 1.0f, new Vector4(0.3f, 0.9f, 0.7f, 0.8f));
         }
     }
 }

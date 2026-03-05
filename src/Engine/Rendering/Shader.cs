@@ -22,6 +22,7 @@ public class Shader : IDisposable
         string vertexSource = File.ReadAllText(vertexPath);
         string fragmentSource = File.ReadAllText(fragmentPath);
 
+
         uint vertex = LoadShader(ShaderType.VertexShader, vertexSource);
         uint fragment = LoadShader(ShaderType.FragmentShader, fragmentSource);
 
@@ -37,6 +38,7 @@ public class Shader : IDisposable
             throw new Exception($"Program linking failed: {infoLog}");
         }
 
+
         _gl.DetachShader(_handle, vertex);
         _gl.DetachShader(_handle, fragment);
         _gl.DeleteShader(vertex);
@@ -49,10 +51,18 @@ public class Shader : IDisposable
         _gl.ShaderSource(handle, source);
         _gl.CompileShader(handle);
 
-        string infoLog = _gl.GetShaderInfoLog(handle);
-        if (!string.IsNullOrWhiteSpace(infoLog))
+        _gl.GetShader(handle, ShaderParameterName.CompileStatus, out var compileStatus);
+        if (compileStatus == 0)
         {
-            Console.WriteLine($"Error compiling {type}: {infoLog}");
+            string infoLog = _gl.GetShaderInfoLog(handle);
+            Console.WriteLine($"[SHADER ERROR] {type} compilation FAILED: {infoLog}");
+            Console.WriteLine($"[SHADER ERROR] Source length: {source.Length} chars, first 50: {source[..Math.Min(50, source.Length)]}");
+        }
+        else
+        {
+            string infoLog = _gl.GetShaderInfoLog(handle);
+            if (!string.IsNullOrWhiteSpace(infoLog))
+                Console.WriteLine($"[SHADER WARN] {type}: {infoLog}");
         }
 
         return handle;

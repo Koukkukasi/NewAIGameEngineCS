@@ -13,6 +13,7 @@ public class Mesh : IDisposable
     private uint _ebo;
     private int _indexCount; // Store the correct index count
     public int IndexCount => _indexCount;
+    public uint VAO => _vao; // Exposed for GPUInstancing ⚡
 
     public Mesh(GL gl, Vertex[] vertices, uint[] indices)
     {

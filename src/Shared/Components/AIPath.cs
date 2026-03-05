@@ -10,6 +10,8 @@ namespace Shared.Components
         public Vector3 TargetPosition;
         public bool NeedsRecalculation;
         public float StuckTimer; // Added for Anti-Stuck logic 🛡️🏗️
+        public Vector3 LastSavedPosition; // For position-based stuck detection
+        public Vector3 SpawnPosition; // 🏠 Original spawn location for room tethering
 
         public AIPath(Vector3 target)
         {
@@ -18,6 +20,8 @@ namespace Shared.Components
             TargetPosition = target;
             NeedsRecalculation = true;
             StuckTimer = 0;
+            LastSavedPosition = Vector3.Zero;
+            SpawnPosition = target; // Remember where we spawned!
         }
     }
 }

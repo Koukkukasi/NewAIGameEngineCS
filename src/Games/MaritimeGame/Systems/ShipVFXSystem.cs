@@ -17,9 +17,12 @@ namespace MaritimeGame.Systems
         private float _wakeTimer;
         private float _smokeTimer;
 
+        private readonly QueryDescription _vfxQuery;
+
         public ShipVFXSystem(World world)
         {
             _world = world;
+            _vfxQuery = new QueryDescription().WithAll<ShipComponent, Transform, Health, RigidBody>();
         }
 
         public void Update(float dt)
@@ -28,16 +31,14 @@ namespace MaritimeGame.Systems
             _wakeTimer += dt;
             _smokeTimer += dt;
 
-            bool doWake = _wakeTimer >= 0.8f;     // Wake particles every 800ms
-            bool doSmoke = _smokeTimer >= 0.8f;   // Smoke/fire every 800ms
-            bool doHeavySmoke = _smokeTimer >= 0.4f; // Heavy damage gets extra smoke
+            bool doWake = _wakeTimer >= 6.0f;     // Wake particles every 6.0s (was 3.0s)
+            bool doSmoke = _smokeTimer >= 6.0f;   // Smoke/fire every 6.0s (was 3.0s)
+            bool doHeavySmoke = _smokeTimer >= 4.0f; // Heavy damage gets extra smoke
 
             if (doWake) _wakeTimer = 0;
             if (doSmoke) _smokeTimer = 0;
 
-            var query = new QueryDescription().WithAll<ShipComponent, Transform, Health, RigidBody>();
-            
-            _world.Query(in query, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref RigidBody rb) =>
+            _world.Query(in _vfxQuery, (Entity e, ref ShipComponent ship, ref Transform t, ref Health h, ref RigidBody rb) =>
             {
                 if (h.IsDead) return;
 
@@ -57,58 +58,27 @@ namespace MaritimeGame.Systems
 
                     if (hpPct > 0.25f)
                     {
-                        // MODERATE DAMAGE — grey smoke rising from 2 points
+                        // MODERATE DAMAGE — 1 grey smoke column (was 2)
                         SpawnSmoke(smokeOrigin, 1.0f, new Vector4(0.4f, 0.4f, 0.4f, 0.45f), 2.0f);
-                        SpawnSmoke(smokeOrigin + fwd * 4f, 0.7f, new Vector4(0.35f, 0.35f, 0.35f, 0.35f), 1.8f);
                     }
                     else if (hpPct > 0.10f)
                     {
-                        // HEAVY DAMAGE — 3 dark smoke columns + spreading fires
+                        // HEAVY DAMAGE — 1 dark smoke column + 1 fire (was 3 smoke + 2 fire + ember)
                         SpawnSmoke(smokeOrigin, 1.5f, new Vector4(0.15f, 0.15f, 0.15f, 0.6f), 3.0f);
-                        SpawnSmoke(smokeOrigin + fwd * 5f, 1.2f, new Vector4(0.2f, 0.2f, 0.2f, 0.5f), 2.5f);
-                        SpawnSmoke(smokeOrigin - fwd * 4f, 1.0f, new Vector4(0.18f, 0.18f, 0.18f, 0.45f), 2.0f);
-                        
-                        // Multiple fires across the ship
-                        for (int f = 0; f < 2; f++)
-                        {
-                            SpawnFire(smokeOrigin + new Vector3(
-                                (Random.Shared.NextSingle() - 0.5f) * 6f, -1f,
-                                (Random.Shared.NextSingle() - 0.5f) * 6f));
-                        }
-                        
-                        // Ember particles drifting upward (just 1)
-                        {
-                            Vector3 emberPos = smokeOrigin + new Vector3(
-                                (Random.Shared.NextSingle() - 0.5f) * 8f,
-                                Random.Shared.NextSingle() * 2f,
-                                (Random.Shared.NextSingle() - 0.5f) * 8f);
-                            _world.Create(
-                                new Transform(emberPos) { Scale = new Vector3(0.15f) },
-                                new MeshRenderer("cube") { Color = new Vector4(1.0f, 0.6f, 0.1f, 0.8f), ShaderId = "unlit" },
-                                new Particle(
-                                    new Vector3((Random.Shared.NextSingle() - 0.5f) * 2f, 3f + Random.Shared.NextSingle() * 2f, (Random.Shared.NextSingle() - 0.5f) * 2f),
-                                    new Vector4(0, 0, 0, -0.3f), 0.1f, -0.02f),
-                                new Lifetime(1.5f)
-                            );
-                        }
+                        SpawnFire(smokeOrigin + new Vector3(
+                            (Random.Shared.NextSingle() - 0.5f) * 6f, -1f,
+                            (Random.Shared.NextSingle() - 0.5f) * 6f));
                     }
                     else
                     {
-                        // CRITICAL — massive black smoke, raging fires, listing
+                        // CRITICAL — 1 massive smoke + 1 fire (was 3+3)
                         SpawnSmoke(smokeOrigin, 2.5f, new Vector4(0.08f, 0.08f, 0.08f, 0.7f), 4.0f);
-                        SpawnSmoke(smokeOrigin + fwd * 6f, 2.0f, new Vector4(0.1f, 0.1f, 0.1f, 0.65f), 3.5f);
-                        SpawnSmoke(smokeOrigin - fwd * 5f, 1.8f, new Vector4(0.06f, 0.06f, 0.06f, 0.6f), 3.0f);
-                        
-                        // Raging fires across entire deck
-                        for (int f = 0; f < 3; f++)
-                        {
-                            SpawnFire(smokeOrigin + new Vector3(
-                                (Random.Shared.NextSingle() - 0.5f) * 10f, -1f + Random.Shared.NextSingle(),
-                                (Random.Shared.NextSingle() - 0.5f) * 10f));
-                        }
+                        SpawnFire(smokeOrigin + new Vector3(
+                            (Random.Shared.NextSingle() - 0.5f) * 10f, -1f + Random.Shared.NextSingle(),
+                            (Random.Shared.NextSingle() - 0.5f) * 10f));
 
-                        // 🛳️ LISTING — tilt the ship (rotate around forward axis)
-                        float listAngle = MathF.Sin(_time * 0.3f) * 0.26f; // ~15 degrees
+                        // 🛳️ LISTING — tilt the ship
+                        float listAngle = MathF.Sin(_time * 0.3f) * 0.26f;
                         Quaternion listRot = Quaternion.CreateFromAxisAngle(fwd, listAngle);
                         t.Rotation = Quaternion.Normalize(Quaternion.Slerp(t.Rotation, t.Rotation * listRot, dt * 2.0f));
                     }
@@ -131,7 +101,7 @@ namespace MaritimeGame.Systems
                     };
                     _world.Create(
                         new Transform(bowPos) { Scale = new Vector3(bowSize, 0.3f, bowSize * 1.5f) },
-                        new MeshRenderer("sphere") { Color = new Vector4(0.9f, 0.95f, 1.0f, 0.45f), ShaderId = "unlit" },
+                        new MeshRenderer("cube") { Color = new Vector4(0.9f, 0.95f, 1.0f, 0.45f), ShaderId = "unlit" },
                         new Particle(Vector3.Zero, new Vector4(0, 0, 0, -0.3f), bowSize * 0.3f, -0.05f),
                         new Lifetime(0.8f)
                     );
@@ -143,7 +113,7 @@ namespace MaritimeGame.Systems
                         Vector3 sprayVel = (Vector3.UnitY * 3f + right * side * 2f + fwd * -1f);
                         _world.Create(
                             new Transform(sprayPos) { Scale = new Vector3(0.8f) },
-                            new MeshRenderer("sphere") { Color = new Vector4(0.85f, 0.92f, 1.0f, 0.4f), ShaderId = "unlit" },
+                            new MeshRenderer("cube") { Color = new Vector4(0.85f, 0.92f, 1.0f, 0.4f), ShaderId = "unlit" },
                             new Particle(sprayVel, new Vector4(0, 0, 0, -0.4f), 0.3f, -0.02f),
                             new Lifetime(0.6f)
                         );
@@ -161,8 +131,7 @@ namespace MaritimeGame.Systems
                 {
                     if (ship.IsSubmerged && doWake)
                     {
-                        // BUBBLES — rising from sub position to surface
-                        for (int b = 0; b < 2; b++)
+                        // BUBBLES — 1 rising from sub position to surface
                         {
                             Vector3 bubblePos = pos + new Vector3(
                                 (Random.Shared.NextSingle() - 0.5f) * 4f,
@@ -172,14 +141,14 @@ namespace MaritimeGame.Systems
                             float bubbleSize = 0.15f + Random.Shared.NextSingle() * 0.25f;
                             Vector3 bubbleVel = new Vector3(
                                 (Random.Shared.NextSingle() - 0.5f) * 0.5f,
-                                2.0f + Random.Shared.NextSingle() * 1.5f,  // Rise to surface
+                                2.0f + Random.Shared.NextSingle() * 1.5f,
                                 (Random.Shared.NextSingle() - 0.5f) * 0.5f);
                             
                             _world.Create(
                                 new Transform(bubblePos) { Scale = new Vector3(bubbleSize) },
-                                new MeshRenderer("sphere") { Color = new Vector4(0.6f, 0.85f, 1.0f, 0.5f), ShaderId = "unlit" },
+                                new MeshRenderer("cube") { Color = new Vector4(0.6f, 0.85f, 1.0f, 0.5f), ShaderId = "unlit" },
                                 new Particle(bubbleVel, new Vector4(0, 0, 0, -0.15f), 1.5f, 0.3f),
-                                new Lifetime(1.5f)
+                                new Lifetime(1.0f)
                             );
                         }
                         
@@ -203,6 +172,126 @@ namespace MaritimeGame.Systems
                                 new Lifetime(1.5f)
                             );
                         }
+                    }
+                }
+
+                // Searchlights removed — invisible at naval zoom, cost not worth it
+
+                // ============================================
+                //  🔧 SUBSYSTEM DAMAGE VISUAL CUES
+                // ============================================
+                if (doSmoke && _world.Has<ShipSubsystems>(e))
+                {
+                    var subsys = _world.Get<ShipSubsystems>(e);
+
+                    // ENGINE DAMAGE — sparks + steam venting from engine area (stern)
+                    if (subsys.EngineHP < 70f)
+                    {
+                        Vector3 enginePos = pos - fwd * 6f + Vector3.UnitY * 1.5f;
+                        float severity = 1.0f - subsys.EngineHP / 100f;
+
+                        // Steam vent
+                        SpawnSmoke(enginePos, 0.4f + severity * 0.6f,
+                            new Vector4(0.7f, 0.75f, 0.8f, 0.25f + severity * 0.2f), 1.2f);
+
+                        // Sparks
+                        if (Random.Shared.NextSingle() < severity * 0.5f)
+                        {
+                            Vector3 sparkPos = enginePos + new Vector3(
+                                (Random.Shared.NextSingle() - 0.5f) * 3f, 0,
+                                (Random.Shared.NextSingle() - 0.5f) * 3f);
+                            _world.Create(
+                                new Transform(sparkPos) { Scale = new Vector3(0.08f) },
+                                new MeshRenderer("cube") { Color = new Vector4(1.0f, 0.9f, 0.3f, 1.0f), ShaderId = "unlit" },
+                                new Particle(
+                                    new Vector3((Random.Shared.NextSingle() - 0.5f) * 4f,
+                                        2f + Random.Shared.NextSingle() * 3f,
+                                        (Random.Shared.NextSingle() - 0.5f) * 4f),
+                                    new Vector4(0, 0, 0, -0.5f), 0.05f, -0.01f),
+                                new Lifetime(0.4f)
+                            );
+                        }
+                    }
+
+                    // WEAPONS DAMAGE — flickering orange glow around turret area
+                    if (subsys.WeaponsHP < 50f && Random.Shared.NextSingle() < 0.3f)
+                    {
+                        Vector3 turretPos = pos + fwd * 4f + Vector3.UnitY * 2.5f;
+                        _world.Create(
+                            new Transform(turretPos) { Scale = new Vector3(1.2f) },
+                            new MeshRenderer("sphere") { Color = new Vector4(1.0f, 0.5f, 0.1f, 0.3f), ShaderId = "unlit" },
+                            new Particle(Vector3.UnitY * 0.5f, new Vector4(0, 0, 0, -0.6f), 0.5f, -0.1f),
+                            new Lifetime(0.3f)
+                        );
+                    }
+
+                    // STEERING DAMAGE — intermittent oil trail from rudder
+                    if (subsys.SteeringHP < 60f && Random.Shared.NextSingle() < 0.4f)
+                    {
+                        Vector3 sternPos = pos - fwd * 8f;
+                        sternPos.Y = 0.3f;
+                        _world.Create(
+                            new Transform(sternPos) { Scale = new Vector3(1.5f, 0.1f, 1.5f) },
+                            new MeshRenderer("cube") { Color = new Vector4(0.05f, 0.03f, 0.01f, 0.4f), ShaderId = "unlit" },
+                            new Particle(Vector3.Zero, new Vector4(0, 0, 0, -0.05f), 0.3f, 0.02f),
+                            new Lifetime(1.5f)
+                        );
+                    }
+                }
+
+                // ============================================
+                //  ⚓ SINKING VFX — water spray, bubbles, oil
+                // ============================================
+                if (ship.IsSinking && doWake)
+                {
+                    // WATER SPRAY — erupting from hull as it goes under
+                    {
+                        Vector3 sprayPos = pos + new Vector3(
+                            (Random.Shared.NextSingle() - 0.5f) * 20f,
+                            MathF.Max(pos.Y, 0) + 1f,
+                            (Random.Shared.NextSingle() - 0.5f) * 30f);
+                        Vector3 sprayVel = new Vector3(
+                            (Random.Shared.NextSingle() - 0.5f) * 4f,
+                            4f + Random.Shared.NextSingle() * 6f,
+                            (Random.Shared.NextSingle() - 0.5f) * 4f);
+                        _world.Create(
+                            new Transform(sprayPos) { Scale = new Vector3(0.6f) },
+                            new MeshRenderer("cube") { Color = new Vector4(0.7f, 0.85f, 1.0f, 0.5f), ShaderId = "unlit" },
+                            new Particle(sprayVel, new Vector4(0, 0, 0, -0.3f), 0.3f, -0.02f),
+                            new Lifetime(1.0f)
+                        );
+                    }
+
+                    // BUBBLES — rising to surface (1 particle, was 3)
+                    {
+                        Vector3 bubblePos = pos + new Vector3(
+                            (Random.Shared.NextSingle() - 0.5f) * 15f,
+                            pos.Y + Random.Shared.NextSingle() * 5f,
+                            (Random.Shared.NextSingle() - 0.5f) * 25f);
+                        float bubbleSize = 0.2f + Random.Shared.NextSingle() * 0.4f;
+                        _world.Create(
+                            new Transform(bubblePos) { Scale = new Vector3(bubbleSize) },
+                            new MeshRenderer("cube") { Color = new Vector4(0.6f, 0.8f, 1.0f, 0.4f), ShaderId = "unlit" },
+                            new Particle(
+                                new Vector3((Random.Shared.NextSingle() - 0.5f) * 1f, 3f + Random.Shared.NextSingle() * 2f, (Random.Shared.NextSingle() - 0.5f) * 1f),
+                                new Vector4(0, 0, 0, -0.1f), bubbleSize * 2f, 0.3f),
+                            new Lifetime(1.5f)
+                        );
+                    }
+
+                    // OIL SLICK — dark patches spreading on water surface
+                    if (Random.Shared.NextSingle() < 0.3f)
+                    {
+                        Vector3 oilPos = new Vector3(
+                            pos.X + (Random.Shared.NextSingle() - 0.5f) * 30f, 0.1f,
+                            pos.Z + (Random.Shared.NextSingle() - 0.5f) * 40f);
+                        float oilSize = 3f + Random.Shared.NextSingle() * 5f;
+                        _world.Create(
+                            new Transform(oilPos) { Scale = new Vector3(oilSize, 0.05f, oilSize) },
+                            new MeshRenderer("cube") { Color = new Vector4(0.02f, 0.02f, 0.03f, 0.35f), ShaderId = "unlit" },
+                            new Particle(Vector3.Zero, new Vector4(0, 0, 0, -0.02f), oilSize * 0.5f, 0.1f),
+                            new Lifetime(2.0f)
+                        );
                     }
                 }
 

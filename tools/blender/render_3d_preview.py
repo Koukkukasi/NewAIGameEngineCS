@@ -1,19 +1,19 @@
-"""Render ship models with 3D view for visual inspection (V2)."""
+"""Render ship models with EEVEE for proper PBR material visualization (V4)."""
 import bpy
 import os
 import math
 import mathutils
 
 MODEL_DIR = r"c:\Users\ilmiv\NewAIGameEngineC#\src\Games\MaritimeGame\Assets\Models"
-OUT_DIR = r"C:\Users\ilmiv\.gemini\antigravity\brain\1d10f305-33b6-4355-9524-0ece7ec8c1e4"
+OUT_DIR = r"C:\Users\ilmiv\.gemini\antigravity\brain\e35a6624-c4a8-4c11-a883-cd7b42b48c89"
 
 SHIPS = [
-    ("ship_battleship.glb", "render_battleship.png"),
-    ("ship_cruiser.glb", "render_cruiser.png"),
-    ("ship_destroyer.glb", "render_destroyer.png"),
-    ("ship_carrier.glb", "render_carrier.png"),
-    ("ship_submarine.glb", "render_submarine.png"),
-    ("ship_torpedo_boat.glb", "render_torpedo_boat.png"),
+    ("ship_battleship_v10.glb", "render_battleship.png"),
+    ("ship_cruiser_v10.glb", "render_cruiser.png"),
+    ("ship_destroyer_v10.glb", "render_destroyer.png"),
+    ("ship_carrier_v10.glb", "render_carrier.png"),
+    ("ship_submarine_v10.glb", "render_submarine.png"),
+    ("ship_torpedo_boat_v10.glb", "render_torpedo_boat.png"),
 ]
 
 def clear_scene():
@@ -22,6 +22,9 @@ def clear_scene():
     for block in bpy.data.meshes:
         if block.users == 0:
             bpy.data.meshes.remove(block)
+    for block in bpy.data.materials:
+        if block.users == 0:
+            bpy.data.materials.remove(block)
 
 def get_bbox(objects):
     min_v = mathutils.Vector((1e9, 1e9, 1e9))
@@ -53,14 +56,12 @@ def render_ship(glb_name, out_name):
     size = max_v - min_v
     diag = size.length
     
-    print(f"{glb_name}: Size=({size.x:.1f}, {size.y:.1f}, {size.z:.1f})")
+    print(f"{glb_name}: Size=({size.x:.1f}, {size.y:.1f}, {size.z:.1f}), Meshes={len(obs)}")
     
-    # ── Camera: 3/4 bow view using ORTHO for reliability ──
-    # Place camera to starboard-forward-elevated, looking at center
-    cam_dist = diag * 1.5
-    # Spherical coordinates: elevated 25°, rotated 30° from beam
-    elev = math.radians(25)
-    azim = math.radians(60)  # 60° from bow = classic 3/4 view
+    # ── Camera: 3/4 bow view ──
+    cam_dist = diag * 0.9
+    elev = math.radians(30)  # Higher elevation for better overview
+    azim = math.radians(55)  # Slight angle from bow
     
     cam_x = center.x + cam_dist * math.cos(elev) * math.sin(azim)
     cam_y = center.y + cam_dist * math.cos(elev) * math.cos(azim)
@@ -69,59 +70,60 @@ def render_ship(glb_name, out_name):
     bpy.ops.object.camera_add(location=(cam_x, cam_y, cam_z))
     cam = bpy.context.active_object
     
-    # Point at center using track_to
     direction = center - mathutils.Vector((cam_x, cam_y, cam_z))
     rot_quat = direction.to_track_quat('-Z', 'Y')
     cam.rotation_euler = rot_quat.to_euler()
     
     cam.data.type = 'ORTHO'
-    cam.data.ortho_scale = diag * 0.75  # Frame the ship nicely
+    cam.data.ortho_scale = diag * 0.65  # Tighter framing
     cam.data.clip_start = 0.1
     cam.data.clip_end = cam_dist * 3
     bpy.context.scene.camera = cam
     
-    # ── Workbench renderer with STUDIO lighting ──
-    bpy.context.scene.render.engine = 'BLENDER_WORKBENCH'
-    shading = bpy.context.scene.display.shading
-    shading.light = 'STUDIO'
-    shading.studio_light = 'studio.sl'
-    shading.color_type = 'MATERIAL'
-    shading.show_shadows = True
-    shading.shadow_intensity = 0.5
+    # ── EEVEE Renderer — proper PBR with specular highlights ──
+    try:
+        bpy.context.scene.render.engine = 'BLENDER_EEVEE_NEXT'
+    except:
+        bpy.context.scene.render.engine = 'BLENDER_EEVEE'
     
-    # Give objects a material color
-    colors = {
-        'battleship': (0.30, 0.32, 0.35, 1.0),   # Dark grey
-        'cruiser': (0.35, 0.35, 0.38, 1.0),       # Medium grey
-        'destroyer': (0.40, 0.40, 0.42, 1.0),     # Light grey
-        'carrier': (0.28, 0.30, 0.32, 1.0),       # Dark grey
-        'submarine': (0.20, 0.22, 0.25, 1.0),     # Very dark
-        'torpedo_boat': (0.38, 0.38, 0.40, 1.0),  # Grey
-    }
-    ship_type = glb_name.replace('ship_', '').replace('.glb', '')
-    color = colors.get(ship_type, (0.35, 0.35, 0.38, 1.0))
+    # Sun light — dramatic side lighting to show geometry
+    bpy.ops.object.light_add(type='SUN', location=(50, 50, 100))
+    sun = bpy.context.active_object
+    sun.data.energy = 3.0
+    sun.rotation_euler = (math.radians(45), math.radians(15), math.radians(-30))
     
-    for obj in obs:
-        obj.color = color
-        if obj.data.materials:
-            for mat in obj.data.materials:
-                mat.diffuse_color = color
+    # Fill light (softer, from opposite side)
+    bpy.ops.object.light_add(type='SUN', location=(-50, -30, 60))
+    fill = bpy.context.active_object
+    fill.data.energy = 1.0
+    fill.rotation_euler = (math.radians(55), math.radians(-20), math.radians(150))
     
-    # Background
+    # World — ocean blue sky with gradient
     world = bpy.context.scene.world
     if not world:
         world = bpy.data.worlds.new("World")
         bpy.context.scene.world = world
-    try:
-        world.use_nodes = False
-    except:
-        pass
-    world.color = (0.55, 0.70, 0.85)  # Light sky blue
+    world.use_nodes = True
+    nodes = world.node_tree.nodes
+    nodes.clear()
+    bg = nodes.new(type='ShaderNodeBackground')
+    bg.inputs[0].default_value = (0.12, 0.28, 0.50, 1.0)  # Deep ocean blue
+    bg.inputs[1].default_value = 1.0
+    output = nodes.new(type='ShaderNodeOutputWorld')
+    world.node_tree.links.new(bg.outputs[0], output.inputs[0])
     
     # Render settings
-    bpy.context.scene.render.resolution_x = 1280
-    bpy.context.scene.render.resolution_y = 720
+    bpy.context.scene.render.resolution_x = 1920
+    bpy.context.scene.render.resolution_y = 1080
     bpy.context.scene.render.film_transparent = False
+    
+    # EEVEE quality settings
+    try:
+        bpy.context.scene.eevee.taa_render_samples = 64
+        bpy.context.scene.eevee.use_ssr = True
+        bpy.context.scene.eevee.use_ssr_refraction = True
+    except:
+        pass
     
     # Output
     out_path = os.path.join(OUT_DIR, out_name)
@@ -130,6 +132,7 @@ def render_ship(glb_name, out_name):
     print(f"✅ {out_path}")
 
 # Render all ships
+os.makedirs(OUT_DIR, exist_ok=True)
 for glb, out in SHIPS:
     render_ship(glb, out)
-print("\n🎉 Done!")
+print("\n🎉 All V9 ship renders complete (EEVEE)!")

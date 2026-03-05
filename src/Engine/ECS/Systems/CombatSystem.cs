@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using Arch.Core;
 using Shared.Components;
+using Engine.Performance;
+using Engine.Services;
 
 namespace Engine.ECS.Systems
 {
@@ -10,9 +13,16 @@ namespace Engine.ECS.Systems
         private World _world;
         private PhysicsSystem _physics;
         private float _totalTime = 0;
+        private List<Action> _deferredAbilityCreates = new();
         private QueryDescription _allDynamicQuery = new QueryDescription().WithAll<Transform, RigidBody>();
         private QueryDescription _constructionQuery = new QueryDescription().WithAll<Construction, Transform>();
         private QueryDescription _playerQuery = new QueryDescription().WithAll<Transform, Player>();
+
+        // SIMD-accelerated spatial hash for O(1) target queries ⚡
+        private readonly SimdSpatialHash _targetSpatialHash = new SimdSpatialHash(25f);
+        private readonly List<(Entity Ent, Vector3 Pos, FactionType Faction, bool IsDead)> _cachedTargets = new();
+        private readonly List<Vector3> _cachedPositions = new();
+        private readonly List<int> _neighborResults = new();
 
         public CombatSystem(World world, PhysicsSystem physics)
         {
@@ -28,7 +38,7 @@ namespace Engine.ECS.Systems
                 new Shared.Components.Transform(center) { Scale = Vector3.One * 0.1f },
                 new MeshRenderer("sphere") { Color = new Vector4(1, 1, 1, 1) },
                 new Particle(Vector3.Zero, new Vector4(1, 1, 1, 1), 0.15f, 0f),
-                new Construction() { Progress = 0, Speed = 15.0f, TargetScale = Vector3.One * 6.0f },
+                new Construction() { Progress = 0, Speed = 15.0f, TargetScale = Vector3.One * 3.0f },
                 new Lifetime(0.15f)
             );
 
@@ -37,7 +47,7 @@ namespace Engine.ECS.Systems
                 new Shared.Components.Transform(center) { Scale = Vector3.One * 2.0f },
                 new MeshRenderer("sphere") { Color = new Vector4(color.X, color.Y, color.Z, 0.4f) },
                 new Particle(Vector3.Zero, new Vector4(color.X, color.Y, color.Z, 0.0f), 0.3f, 0f),
-                new Construction() { Progress = 0, Speed = 4.0f, TargetScale = Vector3.One * 15.0f },
+                new Construction() { Progress = 0, Speed = 4.0f, TargetScale = Vector3.One * 5.0f },
                 new Lifetime(0.3f)
             );
 
@@ -45,8 +55,8 @@ namespace Engine.ECS.Systems
             // Code block for shards removed to prevent "White Cube" artifacts.
             var rnd = new Random(); // Restore Random for subsequent effects
 
-            // 4. LINGERING SMOKE
-            for (int i = 0; i < 15; i++)
+            // 4. LINGERING SMOKE — reduced to 3 (was 15)
+            for (int i = 0; i < 3; i++)
             {
                 var dir = new Vector3((float)rnd.NextDouble()-0.5f, (float)rnd.NextDouble() * 0.5f + 0.5f, (float)rnd.NextDouble()-0.5f) * 8.0f;
                 _world.Create(
@@ -76,6 +86,20 @@ namespace Engine.ECS.Systems
         public void Update(float dt)
         {
             _totalTime += dt;
+
+            // Rebuild spatial hash once per frame for all targetable entities ⚡
+            _targetSpatialHash.Clear();
+            _cachedTargets.Clear();
+            _cachedPositions.Clear();
+            var spatialBuildQuery = new QueryDescription().WithAll<Faction, Transform, Health>();
+            _world.Query(in spatialBuildQuery, (Entity e, ref Faction f, ref Transform t, ref Health h) =>
+            {
+                int idx = _cachedTargets.Count;
+                _cachedTargets.Add((e, t.Position, f.Type, h.IsDead));
+                _cachedPositions.Add(t.Position);
+                if (!h.IsDead)
+                    _targetSpatialHash.Insert(idx, t.Position);
+            });
 
             // 0. Update Construction (Scaling Animation) 🏗️✨
             _world.Query(in _constructionQuery, (Entity e, ref Construction cons, ref Transform t) =>
@@ -117,14 +141,14 @@ namespace Engine.ECS.Systems
                 bool isPlayer = _world.Has<Player>(e);
                 
                 // DEBUG: Print identity of dying entity
-                Console.WriteLine($"[Combat] PROCESSING DEATH for Entity {e.Id}. IsPlayer: {isPlayer}");
+                // Removed: Console death processing log (perf)
 
                 if (isPlayer)
                 {
                     // --- 💀 PERMADEATH: FLUSH & RESPAWN ---
                     // We destroy the entity so the GameEngine loop respawns it fresh 
                     // This ensures full state reset and proper position spawn.
-                    Console.WriteLine($"[Combat] 💀 PLAYER {e.Id} DIED. Initiating Respawn Protocol.");
+                    // Removed: Console player death log (perf)
                     _world.Destroy(e);
                 }
                 else
@@ -211,6 +235,9 @@ namespace Engine.ECS.Systems
                     ref var p = ref _world.Get<Player>(self);
                     if (currentHealth < p.LastHealth) {
                         p.LastDamageTime = _totalTime; // RESET TIMER ON DAMAGE 💥
+                        // 🧠 BRAIN SIGNAL: Penalty for taking damage (teaches dodging!)
+                        float damageTaken = p.LastHealth - currentHealth;
+                        p.LastReward -= damageTaken * 0.5f; // Scale penalty by damage amount
                     }
                     p.LastHealth = currentHealth; // Sync for next frame
                     lastDamageTime = p.LastDamageTime;
@@ -233,30 +260,175 @@ namespace Engine.ECS.Systems
                         if (h.Current > h.Max) h.Current = h.Max;
                     }
                 }
+                
+                // 🛡️ BORDERLANDS SHIELD RECHARGE — recharges after delay
+                if (_world.Has<Player>(self))
+                {
+                    ref var shieldPlayer = ref _world.Get<Player>(self);
+                    if (shieldPlayer.ShieldCurrent < shieldPlayer.ShieldMax && shieldPlayer.ShieldMax > 0)
+                    {
+                        float delay = shieldPlayer.ShieldBroken ? shieldPlayer.ShieldBrokenDelay : shieldPlayer.ShieldRechargeDelay;
+                        float timeSinceHit = _totalTime - shieldPlayer.ShieldLastHitTime;
+                        
+                        if (timeSinceHit > delay)
+                        {
+                            shieldPlayer.ShieldBroken = false; // Reset broken status once recharging
+                            shieldPlayer.ShieldCurrent += shieldPlayer.ShieldRechargeRate * dt;
+                            if (shieldPlayer.ShieldCurrent > shieldPlayer.ShieldMax)
+                                shieldPlayer.ShieldCurrent = shieldPlayer.ShieldMax;
+                        }
+                    }
+                }
                 // --------------------------------------
 
-                // Simple logic: Find the nearest target that isn't on my team
+                // 🏠 WALL CHECK: Only force home if enemy is stuck IN a wall
+                bool enemyForcedHome = false;
+                if (_world.Has<Enemy>(self) && _world.Has<AIPath>(self))
+                {
+                    int tileX = (int)(myPos.X / MapCreator.TileSize);
+                    int tileZ = (int)(myPos.Z / MapCreator.TileSize);
+                    bool isInWall = tileX >= 0 && tileX < MapCreator.Width && tileZ >= 0 && tileZ < MapCreator.Height
+                        && MapCreator.MapData[tileX, tileZ] != 0; // Only walls, not open floor!
+                    if (isInWall)
+                    {
+                        ref var aiPath = ref _world.Get<AIPath>(self);
+                        aiPath.TargetPosition = aiPath.SpawnPosition;
+                        aiPath.NeedsRecalculation = true;
+                        enemyForcedHome = true;
+                    }
+                }
+
+                // SIMD-accelerated target finding via spatial hash ⚡
                 Entity targetEntity = Entity.Null;
                 Vector3 targetPos = Vector3.Zero;
                 float minTargetDist = float.MaxValue;
 
-                var targetQuery = new QueryDescription().WithAll<Faction, Transform, Health>();
-                _world.Query(in targetQuery, (Entity other, ref Faction otherFaction, ref Transform otherT, ref Health otherH) =>
+                if (!enemyForcedHome) // Only find targets if not being forced home
                 {
-                    if (self == other) return;
-                    if (otherFaction.Type == myFaction) return;
-                    if (otherH.IsDead) return;
-
-                    float distSq = Vector3.DistanceSquared(myPos, otherT.Position); // Use Squared for speed 🏎️⚡
-                    if (distSq < minTargetDist)
+                // Query spatial hash for nearby targets (O(1) instead of O(N)) 🏎️
+                var posSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_cachedPositions);
+                _targetSpatialHash.QueryRadius(myPos, 200.0f, _neighborResults, posSpan); // Long range detection!
+                    
+                foreach (var idx in _neighborResults)
+                {
+                    if (idx < 0 || idx >= _cachedTargets.Count) continue;
+                    var candidate = _cachedTargets[idx];
+                    if (candidate.Ent == self) continue;
+                    if (candidate.Faction == myFaction) continue;
+                    if (candidate.IsDead) continue;
+                    
+                    float distSq = Vector3.DistanceSquared(myPos, candidate.Pos);
+                    
+                    // 🏠 ENEMY DETECTION: 60-unit range for enemies, 200 for players
+                    bool isEnemy = _world.Has<Enemy>(self);
+                    if (isEnemy && distSq > 60.0f * 60.0f) continue; // Enemy detection range
+                    
+                    // Tether enemies to spawn — don't chase too far from home
+                    if (isEnemy && _world.Has<AIPath>(self))
+                    {
+                        ref var aiPath = ref _world.Get<AIPath>(self);
+                        float distFromSpawn = Vector3.Distance(myPos, aiPath.SpawnPosition);
+                        if (distFromSpawn > 40.0f) continue; // 40u tether from spawn — stay in room!
+                    }
+                    
+                    // 🧠 SMART TARGET PRIORITY — AI scores targets by threat, not just distance!
+                    float targetScore = 1.0f / (distSq + 1.0f) * 10000.0f; // Base: closer = higher score
+                    
+                    // AI Players use weighted scoring (enemies just pick closest)
+                    if (_world.Has<Player>(self) && _world.Has<Enemy>(candidate.Ent))
+                    {
+                        var candEnemy = _world.Get<Enemy>(candidate.Ent);
+                        float playerHP = 1.0f;
+                        if (_world.Has<Health>(self)) {
+                            var myHP = _world.Get<Health>(self);
+                            playerHP = myHP.Current / myHP.Max;
+                        }
+                        
+                        // 🧠 Priority bonuses SCALE WITH HP — only chase dangerous targets when healthy!
+                        float aggressionScale = Math.Clamp(playerHP * 1.5f, 0.1f, 1.0f); // Low HP = don't chase elites
+                        if (candEnemy.Type == EnemyType.Healer)    targetScore += 1500.0f * aggressionScale;
+                        if (candEnemy.Type == EnemyType.Summoner)  targetScore += 1000.0f * aggressionScale;
+                        if (candEnemy.IsElite)                     targetScore += 1000.0f * aggressionScale;
+                        if (candEnemy.IsBoss)                      targetScore += 500.0f * aggressionScale;
+                        
+                        // ⚠️ CLUSTER DANGER PENALTY — avoid targets near many enemies!
+                        int nearbyFoes = 0;
+                        foreach (var otherIdx in _neighborResults)
+                        {
+                            if (otherIdx < 0 || otherIdx >= _cachedTargets.Count) continue;
+                            var other = _cachedTargets[otherIdx];
+                            if (other.Ent != candidate.Ent && _world.Has<Enemy>(other.Ent))
+                            {
+                                float d2 = Vector3.DistanceSquared(candidate.Pos, other.Pos);
+                                if (d2 < 10f * 10f) nearbyFoes++;
+                            }
+                        }
+                        if (nearbyFoes >= 3) targetScore -= 2000.0f; // Avoid clusters of 3+!
+                        if (nearbyFoes >= 5) targetScore -= 3000.0f; // Death zone!
+                        
+                        // Low HP enemies — finish them off! (always good)
+                        if (_world.Has<Health>(candidate.Ent))
+                        {
+                            var candHP = _world.Get<Health>(candidate.Ent);
+                            if (candHP.Current / candHP.Max < 0.3f) targetScore += 1000.0f;
+                        }
+                    }
+                    
+                    if (targetScore > (1.0f / (minTargetDist + 1.0f) * 10000.0f) || targetEntity == Entity.Null)
                     {
                         minTargetDist = distSq;
-                        targetPos = otherT.Position;
-                        targetEntity = other;
+                        targetPos = candidate.Pos;
+                        targetEntity = candidate.Ent;
                     }
-                });
+                }
+                } // end if (!enemyForcedHome)
+                
+                // 🔫 FALLBACK TARGET FINDER: If enemy has no target from spatial hash, query players directly
+                // CRITICAL: Must respect spawn tether — enemies stay near their rooms!
+                if (targetEntity == Entity.Null && _world.Has<Enemy>(self) && !enemyForcedHome)
+                {
+                    // Check spawn tether FIRST — don't acquire new targets if too far from home
+                    bool tethered = false;
+                    if (_world.Has<AIPath>(self))
+                    {
+                        ref var aiPath = ref _world.Get<AIPath>(self);
+                        float distFromSpawn = Vector3.Distance(myPos, aiPath.SpawnPosition);
+                        if (distFromSpawn > 40.0f) tethered = true; // Too far from home — go back!
+                    }
+                    
+                    if (!tethered)
+                    {
+                        Vector3 enemyPos = myPos;
+                        _world.Query(in _playerQuery, (Entity pEnt, ref Transform pt, ref Player p) =>
+                        {
+                            if (!_world.Has<Health>(pEnt)) return;
+                            ref var ph = ref _world.Get<Health>(pEnt);
+                            if (ph.IsDead) return;
+                            
+                            float d = Vector3.DistanceSquared(enemyPos, pt.Position);
+                            if (d < minTargetDist && d < 40.0f * 40.0f) // 40 unit range — room-scale
+                            {
+                                minTargetDist = d;
+                                targetPos = pt.Position;
+                                targetEntity = pEnt;
+                            }
+                        });
+                    }
+                }
                 
                 float actualDist = MathF.Sqrt(minTargetDist); // Final distance for logic
+
+                // 🧠 BRAIN SIGNAL: Reward for moving while enemies are nearby (teaches strafing!)
+                if (_world.Has<Player>(self) && targetEntity != Entity.Null && actualDist < 30.0f && rb.IsCreated)
+                {
+                    var vel = _physics.GetLinearVelocity(rb.Handle);
+                    float speed = new Vector2(vel.X, vel.Z).Length();
+                    if (speed > 3.0f)
+                    {
+                        ref var p = ref _world.Get<Player>(self);
+                        p.LastReward += 0.5f * dt; // Small continuous reward for mobile combat
+                    }
+                }
 
                 // --- 💣 BOMBER DETONATION LOGIC ---
                 if (_world.Has<Enemy>(self))
@@ -265,7 +437,7 @@ namespace Engine.ECS.Systems
                     if (enemy.Type == EnemyType.Bomber && targetEntity != Entity.Null && actualDist < 3.5f)
                     {
                         // SUICIDE EXPLOSION!
-                        Console.WriteLine($"[Combat] 💣 BOMBER DETONATION at {myPos}!");
+                        // Removed: Console bomber detonation log (perf)
                         
                         // 1. Spawn VFX
                         SpawnExplosion(myPos, new Vector4(1.0f, 0.5f, 0.0f, 1.0f)); // Orange blast
@@ -284,7 +456,7 @@ namespace Engine.ECS.Systems
                                     ref var pH = ref _world.Get<Health>(pEnt);
                                     float damageFalloff = 1.0f - (dist / blastRadius); // More damage when closer
                                     pH.Current -= blastDamage * damageFalloff;
-                                    Console.WriteLine($"[Combat] 💥 Player {p.PlayerId} took {blastDamage * damageFalloff:F1} blast damage!");
+                                    // Removed: Console blast damage log (perf)
                                 }
                             }
                         });
@@ -299,17 +471,34 @@ namespace Engine.ECS.Systems
                 behavior.RoleTimer += dt;
                 behavior.RoleSwitchCooldown -= dt;
                 
+                AIRole newRole = behavior.CurrentRole; // Move OUT for scope stability 🛡️
+                
                 if (behavior.RoleSwitchCooldown <= 0 && _world.Has<Player>(self))
                 {
-                    // --- 🎭 DYNAMIC ROLE SELECTION ---
-                    // Restored 5-Role System with Stability Hysteresis 🛡️
-                    
-                    AIRole newRole = behavior.CurrentRole;
                     float healthRatio = h.Current / h.Max;
+                    
+                    // 🧠 Feature #33: AI ENGAGEMENT TRACKING — record HP when entering combat!
+                    if (behavior.CurrentState == AIState.Chasing && behavior.HealthAtEngageStart == 0)
+                        behavior.HealthAtEngageStart = h.Current;
+                    if (behavior.CurrentState == AIState.Searching && behavior.HealthAtEngageStart > 0)
+                    {
+                        // Evaluate last engagement: did we lose too much HP?
+                        float hpLost = behavior.HealthAtEngageStart - h.Current;
+                        if (hpLost > h.Max * 0.30f) {
+                            // BAD engagement — increase distance + reduce aggression
+                            behavior.PreferredEngageDistance = Math.Clamp(behavior.PreferredEngageDistance + 1.0f, 8, 25);
+                            behavior.BraveryScore = Math.Clamp(behavior.BraveryScore - 0.05f, 0.1f, 1);
+                        } else if (hpLost < h.Max * 0.10f && behavior.KillsThisLife > 0) {
+                            // GOOD engagement — reinforce current strategy
+                            behavior.AccuracyConfidence = Math.Clamp(behavior.AccuracyConfidence + 0.05f, 0, 1);
+                        }
+                        behavior.HealthAtEngageStart = 0; // Reset
+                    }
                     
                     // 1. Gather Context
                     int nearbyEnemies = 0;
                     int nearbyPickups = 0;
+                    int nearbyWeaponDrops = 0; // 🧠 BRAIN #5: Track weapon drops specifically!
                     Vector3 pPos = myPos;
                     
                     // weapon context 🔫
@@ -322,44 +511,159 @@ namespace Engine.ECS.Systems
                     });
                     
                     var lootCheck = new QueryDescription().WithAll<Loot, Transform>();
-                    _world.Query(in lootCheck, (ref Transform lt) => {
-                        if (Vector3.Distance(pPos, lt.Position) < 20.0f) nearbyPickups++;
+                    Vector3 nearestPickupPos = Vector3.Zero;
+                    float nearestPickupDist = float.MaxValue;
+                    _world.Query(in lootCheck, (ref Loot lt, ref Transform ltT) => {
+                        float d = Vector3.Distance(pPos, ltT.Position);
+                        if (d < 20.0f) 
+                        {
+                            nearbyPickups++;
+                            if (lt.Type == LootType.WeaponUpgrade) nearbyWeaponDrops++;
+                            if (d < nearestPickupDist) { nearestPickupDist = d; nearestPickupPos = ltT.Position; }
+                        }
                     });
 
                     // 2. Determine Optimal Role based on Priorities 🧠
-                    if (healthRatio < 0.30f)
+                    
+                    // --- 🏁 EXIT SEEKING OVERRIDE ---
+                    // If an active exit exists, and we aren't in critical danger, prioritize the exit!
+                    bool seekingExit = false;
+                    Vector3 exitPos = Vector3.Zero;
+                    _world.Query(new QueryDescription().WithAll<ExitPoint, Transform>(), (ref ExitPoint ep, ref Transform et) => {
+                        if (ep.IsActive) {
+                            exitPos = et.Position;
+                            seekingExit = true;
+                        }
+                    });
+
+                    if (seekingExit && healthRatio > 0.4f && nearbyEnemies < 2) 
                     {
-                        newRole = AIRole.Defender; // CRITICAL: Survival priority (<30%) 🛡️
-                    }
-                    else if (healthRatio < 0.60f && nearbyPickups > 0)
-                    {
-                        newRole = AIRole.Scavenger; // DAMAGED: Seek health (<60%) 💊
-                    }
-                    else if (wt.Type == WeaponType.Shotgun && nearbyEnemies > 0)
-                    {
-                         newRole = AIRole.Berserker; // SHOTGUN: Close distance! 🩸🔫
-                    }
-                    else if (nearbyEnemies >= 4)
-                    {
-                        newRole = AIRole.Defender; // OUTNUMBERED: Play safe 🛡️
-                    }
-                    else if (healthRatio > 0.85f && nearbyEnemies >= 2)
-                    { 
-                        newRole = AIRole.Berserker; // HEALTHY & SURROUNDED: Rip and Tear! (Requires 2+ enemies) 🩸
-                    }
-                    else if (nearbyEnemies > 0)
-                    {
-                        // Sniper prefers Hunter (Kiting)
-                        // Plasma/Standard default to Hunter
-                        newRole = AIRole.Hunter; // COMBAT: Standard engagement 🔫
-                    }
-                    else if (nearbyPickups > 0)
-                    {
-                        newRole = AIRole.Scavenger; // SAFE & LOOT: Grab items 💎
+                        newRole = AIRole.Scout; // Use Scout as "Movement" role
+                        path.TargetPosition = exitPos;
+                        path.NeedsRecalculation = true;
                     }
                     else
                     {
-                        newRole = AIRole.Scout; // IDLE: Explore map 🗺️
+                        seekingExit = false; // Reset if we decided not to seek (combat/health)
+                    }
+
+                    if (!seekingExit)
+                    {
+                        // 🧠📚 ADAPTIVE: Retreat threshold based on BraveryScore!
+                        float retreatThreshold = 0.60f - behavior.BraveryScore * 0.25f;
+                        
+                        // 🧠 Brain #19: ADAPTIVE AGGRESSION — K/D ratio adjusts threshold!
+                        float kdRatio = (behavior.DeathsTotal > 0) 
+                            ? (float)behavior.KillsThisLife / behavior.DeathsTotal 
+                            : behavior.KillsThisLife + 1.0f;
+                        if (kdRatio > 3.0f) retreatThreshold -= 0.05f; // Doing well → retreat later
+                        if (kdRatio < 0.5f) retreatThreshold += 0.10f; // Dying a lot → retreat sooner
+                        retreatThreshold = Math.Clamp(retreatThreshold, 0.25f, 0.70f);
+                        
+                        if (healthRatio < retreatThreshold)
+                        {
+                            newRole = AIRole.Defender; // SURVIVAL: Retreat & kite 🛡️
+                            behavior.Aggressiveness = 0.3f; // 🧠 Brain #15: Low aggression when retreating
+                        }
+                        // 🧠 Brain #11: HEALTH PACK SEEKING — head toward health drops!
+                        else if (healthRatio < 0.60f && nearbyPickups > 0)
+                        {
+                            newRole = AIRole.Scavenger; // SEEK HEALTH 💊
+                            behavior.Aggressiveness = 0.5f;
+                        }
+                        else if (healthRatio < 0.75f && nearbyPickups > 0)
+                        {
+                            newRole = AIRole.Scavenger; // DAMAGED: Seek any pickup 💊
+                        }
+                        else if (wt.Type == WeaponType.Shotgun && nearbyEnemies > 0)
+                        {
+                             newRole = AIRole.Berserker; // SHOTGUN: Close distance! 🩸🔫
+                        }
+                        else if (nearbyEnemies >= 3)
+                        {
+                            newRole = AIRole.Defender; // OUTNUMBERED: Play safe (3+!) 🛡️
+                        }
+                        // 🧠 Brain #12: BOSS PHASE AWARENESS — avoid enraged bosses!
+                        else if (nearbyEnemies > 0 && targetEntity != Entity.Null && _world.Has<Enemy>(targetEntity))
+                        {
+                            var tgtEnemy = _world.Get<Enemy>(targetEntity);
+                            bool targetIsBoss = tgtEnemy.IsBoss;
+                            bool targetIsElite = tgtEnemy.IsElite;
+                            float tgtHP = 1.0f;
+                            if (_world.Has<Health>(targetEntity)) {
+                                var th = _world.Get<Health>(targetEntity);
+                                tgtHP = th.Current / th.Max;
+                            }
+                            
+                            // 🧠 Brain #12: Boss in phase 3 (enraged) — kite MORE! 
+                            if (targetIsBoss && tgtHP < 0.33f && healthRatio < 0.70f) {
+                                newRole = AIRole.Defender; // BOSS ENRAGED — fall back!
+                            }
+                            // 🧠 Brain #17: ELITE KITING — wider orbit for dangerous enemies!
+                            else if (targetIsElite && healthRatio < 0.80f) {
+                                newRole = AIRole.Hunter; // KITE elite at range
+                                behavior.PreferredEngageDistance = Math.Clamp(behavior.PreferredEngageDistance + 0.5f, 8, 22);
+                            }
+                            // 🧠 Brain #18: COMBO CHAINING — target low-HP for kill streaks!
+                            else if (tgtHP < 0.20f) {
+                                newRole = AIRole.Berserker; // FINISH HIM! 
+                                behavior.Aggressiveness = 1.0f;
+                            }
+                            else if (healthRatio > 0.90f && nearbyEnemies >= 2) {
+                                newRole = AIRole.Berserker; // FULL HP burst 🩸
+                            }
+                            else {
+                                // 🧠 Brain #7 + #16 + #20: CO-OP, FLANKING, HEALING
+                                var playerComp = _world.Get<Player>(self);
+                                bool isAggressor = (playerComp.PlayerId % 2 == 1);
+                                
+                                if (isAggressor)
+                                {
+                                    // 🧠 Brain #16: FLANKING — approach from the side!
+                                    if (healthRatio > 0.80f && nearbyEnemies == 1)
+                                        newRole = AIRole.Berserker; // Push single target
+                                    else
+                                        newRole = AIRole.Hunter; // Kite and flank
+                                    behavior.Aggressiveness = Math.Clamp(behavior.BraveryScore * 1.5f, 0.5f, 1.0f);
+                                }
+                                else
+                                {
+                                    // 🧠 Brain #20: COOPERATIVE HEALING — support stays near injured ally
+                                    bool allyInjured = false;
+                                    var allyQ2 = new QueryDescription().WithAll<Player, Health>();
+                                    _world.Query(in allyQ2, (Entity ae, ref Player ap, ref Health ah) => {
+                                        if (ae != self && ah.Current / ah.Max < 0.50f) allyInjured = true;
+                                    });
+                                    
+                                    if (allyInjured && nearbyEnemies >= 2)
+                                        newRole = AIRole.Defender; // Protect injured ally!
+                                    else if (nearbyEnemies >= 3)
+                                        newRole = AIRole.Defender;
+                                    else
+                                        newRole = AIRole.Hunter;
+                                    behavior.Aggressiveness = Math.Clamp(behavior.BraveryScore, 0.3f, 0.8f);
+                                }
+                            }
+                        }
+                        else if (nearbyPickups > 0)
+                        {
+                            // 🧠 BRAIN #5: Weapon upgrades get priority over general loot!
+                            if (nearbyWeaponDrops > 0 && nearbyEnemies < 2)
+                                newRole = AIRole.Berserker; // Rush to weapon! 🔫💨
+                            else
+                                newRole = AIRole.Scavenger; // SAFE & LOOT: Grab items 💎
+                        }
+                        else
+                        {
+                            newRole = AIRole.Scout; // IDLE: Explore map 🗺️
+                        }
+                    }
+
+                    // 🧠 SCAVENGER MOVEMENT — pathfind to nearest pickup!
+                    if (behavior.CurrentRole == AIRole.Scavenger && nearestPickupDist < float.MaxValue)
+                    {
+                        path.TargetPosition = nearestPickupPos;
+                        path.NeedsRecalculation = true;
                     }
 
                     // 3. Apply Change if Different
@@ -369,10 +673,37 @@ namespace Engine.ECS.Systems
                         behavior.RoleSwitchCooldown = 5.0f; // 5s Lock to prevent flip-flopping ⏳
                         
                         var p = _world.Get<Player>(self);
-                        Console.WriteLine($"[Role] Player {p.PlayerId} Adapted: {newRole} (HP: {(int)(healthRatio*100)}%, E: {nearbyEnemies})");
+                        // Removed: Console role adaptation log (perf)
                     }
                 }
                 
+                // --- 🏁 UNCONDITIONAL EXIT OVERRIDE (runs EVERY frame for players!) ---
+                // When exit portal is active, ALL players must head there immediately!
+                if (_world.Has<Player>(self))
+                {
+                    bool exitActive = false;
+                    Vector3 exitTarget = Vector3.Zero;
+                    _world.Query(new QueryDescription().WithAll<ExitPoint, Transform>(), (ref ExitPoint ep, ref Transform et) => {
+                        if (ep.IsActive) {
+                            exitTarget = et.Position;
+                            exitActive = true;
+                        }
+                    });
+                    
+                    if (exitActive)
+                    {
+                        // Only recalculate if target changed significantly (avoids flooding nav queue)
+                        float targetDiff = Vector3.Distance(path.TargetPosition, exitTarget);
+                        if (targetDiff > 5.0f || path.Nodes == null || path.Nodes.Count == 0)
+                        {
+                            path.TargetPosition = exitTarget;
+                            path.NeedsRecalculation = true;
+                        }
+                        behavior.CurrentRole = AIRole.Scout;
+                        behavior.CurrentState = AIState.Searching; // Don't chase enemies, just GO!
+                    }
+                }
+
                 // --- Update State based on situation ---
                 if (h.Current < h.Max * 0.3f && behavior.CurrentState != AIState.Retreating)
                 {
@@ -387,8 +718,12 @@ namespace Engine.ECS.Systems
                 // Transition to Chasing when target found!
                 else if (targetEntity != Entity.Null && behavior.CurrentState == AIState.Searching)
                 {
-                    behavior.CurrentState = AIState.Chasing;
-                    behavior.StateTime = 0;
+                    // DON'T chase enemies if exit is active and we're a Scout heading there
+                    if (!(behavior.CurrentRole == AIRole.Scout && _world.Has<Player>(self)))
+                    {
+                        behavior.CurrentState = AIState.Chasing;
+                        behavior.StateTime = 0;
+                    }
                 }
                 // Execute State Logic
                 if (_world.Has<Dormant>(self))
@@ -406,18 +741,55 @@ namespace Engine.ECS.Systems
 
                         if (!playerNear) return; // STAY DORMANT 💤
                         dormant.IsAwake = true;
-                        Console.WriteLine($"[AI] Enemy {self.Id} WOKE UP! 👁️✨");
+                        // Removed: Console AI wakeup log (perf)
                     }
                 }
 
                 switch (behavior.CurrentState)
                 {
                     case AIState.Searching:
-                        // No target? Just stay put or move to a random spot
-                        if (behavior.StateTime > 5.0f) // Idle briefly then move
+                        // No target? Patrol near spawn point (stay in room!)
+                        if (behavior.StateTime > 5.0f)
                         {
-                            path.TargetPosition = new Vector3(new Random().Next(-50, 50), 0, new Random().Next(-50, 50));
-                            path.NeedsRecalculation = true;
+                            if (_world.Has<Enemy>(self))
+                            {
+                                // 🏠 ROOM PATROL: Enemies wander within 15 units of spawn
+                                Vector3 spawnBase = path.SpawnPosition;
+                                float distFromHome = Vector3.Distance(myPos, spawnBase);
+                                if (distFromHome > 30.0f)
+                                {
+                                    // Too far — return to spawn room
+                                    path.TargetPosition = spawnBase;
+                                }
+                                else
+                                {
+                                    // Patrol within room (small random offset from spawn)
+                                    path.TargetPosition = spawnBase + new Vector3(
+                                        (float)(new Random().NextDouble() - 0.5) * 30.0f, 0,
+                                        (float)(new Random().NextDouble() - 0.5) * 30.0f);
+                                }
+                                path.NeedsRecalculation = true;
+                            }
+                            else if (newRole != AIRole.Scout) // 🚩 GUARD: Don't overwrite Exit/Manual targets!
+                            {
+                                // 🎁 LOOT BRAIN: Check for nearby items first
+                                Vector3 lootTarget = Vector3.Zero;
+                                bool foundLoot = false;
+                                _world.Query(new QueryDescription().WithAll<Transform>().WithAny<Diamond, HealthPack, Loot>(), (ref Transform lt) => {
+                                    if (!foundLoot && Vector3.Distance(myPos, lt.Position) < 60.0f) {
+                                        lootTarget = lt.Position;
+                                        foundLoot = true;
+                                    }
+                                });
+
+                                if (foundLoot) {
+                                    path.TargetPosition = lootTarget;
+                                } else {
+                                    // Players can wander freely if no items nearby
+                                    path.TargetPosition = myPos + new Vector3(new Random().Next(-40, 40), 0, new Random().Next(-40, 40));
+                                }
+                                path.NeedsRecalculation = true;
+                            }
                             behavior.StateTime = 0;
                         }
                         break;
@@ -502,13 +874,63 @@ namespace Engine.ECS.Systems
                         }
                         else
                         {
-                            // Non-enemy AI (players) - RANDOMIZED EVASIVE MOVEMENT! 🏃💨
-                            // Use entity ID + time-based randomization for unpredictable dodging
-                            float randomSeed = (self.Id * 17 + (int)(_totalTime * 2)) % 10;
-                            float strafeDir = (randomSeed > 5) ? 1.0f : -1.0f;
+                            // 🧠 BRAIN #2: HAZARD AVOIDANCE — dodge Molten/Frozen/Arcane elites!
+                            Vector3 hazardRepulsion = Vector3.Zero;
+                            Vector3 playerMovePos = myPos;
+                            _world.Query(new QueryDescription().WithAll<Enemy, Transform, Health>(), 
+                                (ref Enemy hzEnemy, ref Transform hzT, ref Health hzH) => {
+                                if (hzH.IsDead || !hzEnemy.IsElite) return;
+                                float hazDist = Vector3.Distance(playerMovePos, hzT.Position);
+                                if (hazDist > 20.0f || hazDist < 0.1f) return;
+                                
+                                // Repulsion strength based on affix danger
+                                float repelForce = hzEnemy.Affix switch {
+                                    EliteAffix.Molten  => 12.0f, // Fire trails — stay away!
+                                    EliteAffix.Frozen  => 15.0f, // Freeze pulse — big danger zone
+                                    EliteAffix.Arcane  => 18.0f, // Rotating beam — very dangerous
+                                    EliteAffix.Berserker => 10.0f, // Fast when enraged
+                                    _ => 5.0f
+                                };
+                                
+                                Vector3 awayFromHaz = Vector3.Normalize(playerMovePos - hzT.Position);
+                                hazardRepulsion += awayFromHaz * (repelForce / (hazDist + 1.0f));
+                            });
                             
-                            // Add random angle offset for even more unpredictability
+                            // 🧠 AI BRAIN: LEARNED STRAFE + DODGE REACTION! 🏃💨
+                            // Use learned strafe direction (75% bias) + some randomness
+                            float randomSeed = (self.Id * 17 + (int)(_totalTime * 2)) % 10;
+                            float strafeDir;
+                            if (behavior.SuccessfulStrafeDir != 0 && Random.Shared.NextDouble() < 0.75)
+                                strafeDir = behavior.SuccessfulStrafeDir > 0 ? 1.0f : -1.0f; // Use LEARNED direction!
+                            else
+                                strafeDir = (randomSeed > 5) ? 1.0f : -1.0f;
+                            
+                            // 🧠 Dodge cooldown — switch direction periodically
+                            behavior.DodgeCooldown -= dt;
+                            if (behavior.DodgeCooldown <= 0) {
+                                strafeDir *= -1;
+                                behavior.DodgeCooldown = 1.5f + (float)Random.Shared.NextDouble() * 2.0f;
+                                behavior.DodgeDirection = (int)strafeDir;
+                            }
+                            
+                            // Add random angle offset for unpredictability
                             float randomAngle = ((self.Id * 31 + (int)(_totalTime * 1.5f)) % 100) / 50.0f * MathF.PI;
+                            
+                            // 🧠 Feature #36: AI PROJECTILE DODGE — evade incoming bullets!
+                            Vector3 dodgeImpulse = Vector3.Zero;
+                            Vector3 dodgePos = myPos;
+                            _world.Query(new QueryDescription().WithAll<Projectile, Transform>(), (ref Projectile dp, ref Transform dpt) => {
+                                if (dp.OwnerId >= 0) return; // Skip player projectiles (owner >= 0 means player)
+                                float projDist = Vector3.Distance(dodgePos, dpt.Position);
+                                if (projDist < 12.0f && projDist > 1.0f)
+                                {
+                                    // Dodge perpendicular to projectile direction
+                                    Vector3 projDir = Vector3.Normalize(dp.Velocity);
+                                    Vector3 lateral = new Vector3(-projDir.Z, 0, projDir.X);
+                                    dodgeImpulse += lateral * (12.0f - projDist) * 0.5f;
+                                }
+                            });
+                            hazardRepulsion += dodgeImpulse;
                             
                             Vector3 toTarget = Vector3.Normalize(targetPos - myPos);
                             Vector3 baseStrafe = new Vector3(-toTarget.Z, 0, toTarget.X);
@@ -520,23 +942,28 @@ namespace Engine.ECS.Systems
                                 baseStrafe.X * MathF.Sin(randomAngle) + baseStrafe.Z * MathF.Cos(randomAngle)
                             ) * strafeDir;
                             
-                            if (actualDist > 15.0f)
+                            // 🧠📚 ADAPTIVE: Use learned engagement distance!
+                            float engageDist = behavior.PreferredEngageDistance; // 8-25u, learned from kills/deaths
+                            float approachDist = engageDist + 6.0f;
+                            
+                            if (actualDist > approachDist)
                             {
-                                // Close in with random strafing
-                                path.TargetPosition = targetPos + strafe * 8.0f;
+                                // 🧠 FLANKING APPROACH — come in at angle, not head-on!
+                                Vector3 flankDir = targetPos + strafe * 8.0f + hazardRepulsion;
+                                path.TargetPosition = flankDir;
                                 path.NeedsRecalculation = true;
                             }
-                            else if (actualDist > 6.0f)
+                            else if (actualDist > engageDist * 0.5f)
                             {
-                                // CIRCLE the target at optimal range!
-                                path.TargetPosition = myPos + strafe * 15.0f;
+                                // OPTIMAL RANGE — circle and shoot at learned distance! 🎯
+                                path.TargetPosition = myPos + strafe * 12.0f + hazardRepulsion;
                                 path.NeedsRecalculation = true;
                             }
                             else
                             {
-                                // EVASIVE RETREAT with random direction!
+                                // TOO CLOSE — back off to learned distance
                                 Vector3 awayDir = Vector3.Normalize(myPos - targetPos);
-                                path.TargetPosition = myPos + (awayDir * 0.7f + strafe * 0.5f) * 12.0f;
+                                path.TargetPosition = myPos + (awayDir * 0.6f + strafe * 0.5f) * 10.0f + hazardRepulsion;
                                 path.NeedsRecalculation = true;
                             }
                         }
@@ -592,6 +1019,376 @@ namespace Engine.ECS.Systems
                 }
 
                 // Shooting Logic (Automatic for AI agents) 🔫⚡
+                // 💚 HEALER ABILITY — heals nearest wounded ally every 3s
+                if (_world.Has<Enemy>(self))
+                {
+                    ref var healerEnemy = ref _world.Get<Enemy>(self);
+                    if (healerEnemy.Type == EnemyType.Healer)
+                    {
+                        healerEnemy.AbilityTimer += dt;
+                        if (healerEnemy.AbilityTimer >= healerEnemy.AbilityCooldown)
+                        {
+                            healerEnemy.AbilityTimer = 0;
+                            float bestDist = 25.0f * 25.0f;
+                            Entity bestAlly = Entity.Null;
+                            Vector3 healerPos = myPos;
+                            
+                            _world.Query(new QueryDescription().WithAll<Enemy, Health, Transform>(), 
+                                (Entity ally, ref Enemy ae, ref Health ah, ref Transform at) =>
+                            {
+                                if (ally.Id == self.Id) return;
+                                if (ah.IsDead || ah.Current >= ah.Max) return;
+                                float d = Vector3.DistanceSquared(healerPos, at.Position);
+                                if (d < bestDist) { bestDist = d; bestAlly = ally; }
+                            });
+                            
+                            if (bestAlly != Entity.Null && _world.IsAlive(bestAlly))
+                            {
+                                ref var allyHP = ref _world.Get<Health>(bestAlly);
+                                ref var allyT = ref _world.Get<Transform>(bestAlly);
+                                float healAmt = 20.0f;
+                                allyHP.Current = Math.Min(allyHP.Current + healAmt, allyHP.Max);
+                                _world.Create(
+                                    new Transform(allyT.Position + Vector3.UnitY * 3.0f),
+                                    new FloatingText($"+{(int)healAmt} HP", allyT.Position + Vector3.UnitY * 3.0f, new Vector4(0.2f, 1, 0.4f, 1), 1.0f),
+                                    new Floating(allyT.Position.Y + 3.0f, 0.3f, 1.0f, 0.3f)
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // 💀 ELITE AFFIX BEHAVIORS — Diablo-style champion mechanics!
+                if (_world.Has<Enemy>(self) && _world.Has<Health>(self))
+                {
+                    ref var eliteEnemy = ref _world.Get<Enemy>(self);
+                    if (eliteEnemy.IsElite)
+                    {
+                        ref var eliteHP = ref _world.Get<Health>(self);
+                        float eliteHpPct = eliteHP.Current / eliteHP.Max;
+                        
+                        switch (eliteEnemy.Affix)
+                        {
+                            case EliteAffix.Molten:
+                                // 🟠 Fire trail every 0.5s
+                                eliteEnemy.AbilityTimer += dt;
+                                if (eliteEnemy.AbilityTimer >= 0.5f)
+                                {
+                                    eliteEnemy.AbilityTimer = 0;
+                                    Vector3 trailPos = myPos;
+                                    _deferredAbilityCreates.Add(() => {
+                                        _world.Create(
+                                            new Transform(trailPos) { Scale = new Vector3(1.5f) },
+                                            new MeshRenderer("sphere") { Color = new Vector4(1, 0.3f, 0, 0.7f) },
+                                            new Particle(Vector3.UnitY * 2f, new Vector4(1, 0.1f, 0, 0), 0.8f, 0),
+                                            new Lifetime(0.8f));
+                                    });
+                                }
+                                break;
+                                
+                            case EliteAffix.Frozen:
+                                // 🔵 Freeze pulse every 4s — slows nearby players
+                                eliteEnemy.AbilityTimer += dt;
+                                if (eliteEnemy.AbilityTimer >= 4.0f)
+                                {
+                                    eliteEnemy.AbilityTimer = 0;
+                                    Vector3 freezePos = myPos;
+                                    // Slow nearby players
+                                    _world.Query(in _playerQuery, (ref Player p, ref Transform pt) => {
+                                        if (Vector3.Distance(pt.Position, freezePos) < 20.0f)
+                                        {
+                                            p.Speed *= 0.5f; // 50% slow!
+                                        }
+                                    });
+                                    _deferredAbilityCreates.Add(() => {
+                                        // Freeze ring VFX
+                                        for (int fi = 0; fi < 6; fi++)
+                                        {
+                                            float fAngle = fi * (MathF.PI * 2f / 6f);
+                                            Vector3 fDir = new Vector3(MathF.Cos(fAngle), 0, MathF.Sin(fAngle));
+                                            _world.Create(
+                                                new Transform(freezePos + fDir * 5f) { Scale = new Vector3(1.5f) },
+                                                new MeshRenderer("sphere") { Color = new Vector4(0.3f, 0.6f, 1, 0.8f) },
+                                                new Particle(fDir * 8f + Vector3.UnitY * 2f, new Vector4(0.3f, 0.6f, 1, 0), 0.5f, 0),
+                                                new Lifetime(0.5f));
+                                        }
+                                        _world.Create(new Transform(freezePos + Vector3.UnitY * 3f),
+                                            new FloatingText("❄️ FROZEN!", freezePos + Vector3.UnitY * 3f, new Vector4(0.3f, 0.6f, 1, 1), 1.5f),
+                                            new Floating(freezePos.Y + 3f, 0.3f, 1f, 0.3f));
+                                    });
+                                }
+                                break;
+                                
+                            case EliteAffix.Berserker:
+                                // 🔴 Below 30% HP: 2x speed + 2x damage (permanent once triggered)
+                                if (eliteHpPct <= 0.3f && eliteEnemy.Tier < 100)
+                                {
+                                    eliteEnemy.Tier += 100; // Mark triggered
+                                    eliteEnemy.MoveSpeed *= 2.0f;
+                                    
+                                    Vector3 ragePos = myPos;
+                                    _deferredAbilityCreates.Add(() => {
+                                        _world.Create(new Transform(ragePos + Vector3.UnitY * 4f),
+                                            new FloatingText("🔴 BERSERKER RAGE!", ragePos + Vector3.UnitY * 4f, new Vector4(1, 0.1f, 0, 1), 2.5f),
+                                            new Floating(ragePos.Y + 4f, 0.5f, 1.5f, 0.5f));
+                                    });
+                                    
+                                    // Boost weapon damage
+                                    if (_world.Has<WeaponTier>(self))
+                                    {
+                                        ref var wt = ref _world.Get<WeaponTier>(self);
+                                        wt.DamageMultiplier *= 2.0f;
+                                    }
+                                }
+                                break;
+                                
+                            case EliteAffix.Vampiric:
+                                // 🟢 Heal 20% of damage dealt (per tick, flat regen)
+                                if (eliteHP.Current < eliteHP.Max)
+                                {
+                                    float vampHeal = eliteHP.Max * 0.01f * dt; // 1% HP/sec passive regen
+                                    eliteHP.Current = MathF.Min(eliteHP.Current + vampHeal, eliteHP.Max);
+                                }
+                                break;
+                                
+                            case EliteAffix.Shielded:
+                                // ⬜ Immune every 8s for 2s
+                                eliteEnemy.AbilityTimer += dt;
+                                if (eliteEnemy.AbilityTimer >= 8.0f && eliteEnemy.AbilityTimer < 10.0f)
+                                {
+                                    // During immunity window, heal damage taken
+                                    eliteHP.Current = eliteHP.Max;
+                                    if (eliteEnemy.AbilityTimer >= 8.0f && eliteEnemy.AbilityTimer < 8.0f + dt)
+                                    {
+                                        Vector3 shieldPos = myPos;
+                                        _deferredAbilityCreates.Add(() => {
+                                            _world.Create(new Transform(shieldPos + Vector3.UnitY * 3f),
+                                                new FloatingText("⬜ SHIELD!", shieldPos + Vector3.UnitY * 3f, new Vector4(1, 1, 1, 1), 2.0f),
+                                                new Floating(shieldPos.Y + 3f, 0.3f, 1f, 0.3f));
+                                        });
+                                    }
+                                }
+                                if (eliteEnemy.AbilityTimer >= 10.0f)
+                                    eliteEnemy.AbilityTimer = 0;
+                                break;
+                                
+                            case EliteAffix.Arcane:
+                                // 🟣 Spawn rotating beam particles every 2s
+                                eliteEnemy.AbilityTimer += dt;
+                                if (eliteEnemy.AbilityTimer >= 2.0f)
+                                {
+                                    eliteEnemy.AbilityTimer = 0;
+                                    Vector3 arcPos = myPos;
+                                    float arcAngle = _totalTime * 2.0f; // Rotating
+                                    _deferredAbilityCreates.Add(() => {
+                                        for (int ai = 0; ai < 4; ai++)
+                                        {
+                                            float a = arcAngle + ai * (MathF.PI / 2f);
+                                            Vector3 beamDir = new Vector3(MathF.Cos(a), 0, MathF.Sin(a));
+                                            _world.Create(
+                                                new Transform(arcPos + beamDir * 4f) { Scale = new Vector3(0.8f) },
+                                                new MeshRenderer("sphere") { Color = new Vector4(0.7f, 0.2f, 1, 0.9f) },
+                                                new Particle(beamDir * 12f, new Vector4(0.7f, 0.2f, 1, 0), 0.5f, 0),
+                                                new Lifetime(0.5f));
+                                        }
+                                    });
+                                }
+                                break;
+                        }
+                    }
+                }
+
+                // ✨ TELEPORTER BLINK — random reposition every 4s
+                if (_world.Has<Enemy>(self))
+                {
+                    ref var teleEnemy = ref _world.Get<Enemy>(self);
+                    if (teleEnemy.Type == EnemyType.Teleporter)
+                    {
+                        teleEnemy.AbilityTimer += dt;
+                        if (teleEnemy.AbilityTimer >= teleEnemy.AbilityCooldown)
+                        {
+                            teleEnemy.AbilityTimer = 0;
+                            Vector3 oldPos = myPos;
+                            
+                            // Random offset within 20u
+                            float angle = (float)(new Random().NextDouble() * Math.PI * 2);
+                            float dist = 10.0f + (float)(new Random().NextDouble() * 10.0f);
+                            Vector3 newPos = myPos + new Vector3(MathF.Cos(angle) * dist, 0, MathF.Sin(angle) * dist);
+                            newPos = Engine.Services.MapCreator.GetNearestSafeSpot(newPos);
+                            
+                            // Apply teleport
+                            selfT.Position = newPos;
+                            if (_world.Has<AIPath>(self))
+                            {
+                                ref var tp = ref _world.Get<AIPath>(self);
+                                tp.TargetPosition = newPos;
+                                tp.NeedsRecalculation = true;
+                            }
+                            
+                            // VFX: cyan flash at old and new position
+                            _world.Create(
+                                new Transform(oldPos) { Scale = new Vector3(3.0f) },
+                                new MeshRenderer("sphere") { Color = new Vector4(0, 1, 1, 0.8f) },
+                                new Particle(Vector3.UnitY * 3f, new Vector4(0, 1, 1, 0), 0.4f, 0),
+                                new Lifetime(0.4f)
+                            );
+                            _world.Create(
+                                new Transform(newPos) { Scale = new Vector3(3.0f) },
+                                new MeshRenderer("sphere") { Color = new Vector4(0, 1, 1, 0.8f) },
+                                new Particle(Vector3.UnitY * 3f, new Vector4(0, 1, 1, 0), 0.4f, 0),
+                                new Lifetime(0.4f)
+                            );
+                        }
+                    }
+                }
+
+                // 🐂 CHARGER RUSH — sprint toward target at 2x speed every 6s
+                if (_world.Has<Enemy>(self) && targetEntity != Entity.Null)
+                {
+                    ref var chargeEnemy = ref _world.Get<Enemy>(self);
+                    if (chargeEnemy.Type == EnemyType.Charger)
+                    {
+                        chargeEnemy.AbilityTimer += dt;
+                        float chargeDist = Vector3.Distance(myPos, targetPos);
+                        if (chargeEnemy.AbilityTimer >= chargeEnemy.AbilityCooldown && chargeDist < 50.0f)
+                        {
+                            chargeEnemy.AbilityTimer = 0;
+                            Vector3 chargeDir = Vector3.Normalize(targetPos - myPos);
+                            float rushDist = Math.Min(chargeDist, 30.0f);
+                            Vector3 rushTarget = myPos + chargeDir * rushDist;
+                            rushTarget = Engine.Services.MapCreator.GetNearestSafeSpot(rushTarget);
+                            selfT.Position = Vector3.Lerp(myPos, rushTarget, 0.7f);
+                            if (_world.Has<AIPath>(self))
+                            {
+                                ref var cp = ref _world.Get<AIPath>(self);
+                                cp.TargetPosition = rushTarget;
+                                cp.NeedsRecalculation = true;
+                            }
+                            Vector3 chargeVfxPos = myPos;
+                            _deferredAbilityCreates.Add(() => {
+                                _world.Create(new Transform(chargeVfxPos) { Scale = new Vector3(2.0f) },
+                                    new MeshRenderer("sphere") { Color = new Vector4(1, 0.2f, 0, 0.7f) },
+                                    new Particle(chargeDir * 5f, new Vector4(1, 0.2f, 0, 0), 0.3f, 0), new Lifetime(0.3f));
+                                _world.Create(new Transform(chargeVfxPos + Vector3.UnitY * 3.0f),
+                                    new FloatingText("🐂 CHARGE!", chargeVfxPos + Vector3.UnitY * 3.0f, new Vector4(1, 0.3f, 0, 1), 1.2f),
+                                    new Floating(chargeVfxPos.Y + 3.0f, 0.4f, 1.0f, 0.4f));
+                            });
+                        }
+                    }
+                }
+                
+                // 👹 SUMMONER — spawn 1 swarmer minion every 8s
+                if (_world.Has<Enemy>(self))
+                {
+                    ref var sumEnemy = ref _world.Get<Enemy>(self);
+                    if (sumEnemy.Type == EnemyType.Summoner)
+                    {
+                        sumEnemy.AbilityTimer += dt;
+                        if (sumEnemy.AbilityTimer >= sumEnemy.AbilityCooldown)
+                        {
+                            sumEnemy.AbilityTimer = 0;
+                            var sumFaction = _world.Has<Faction>(self) ? _world.Get<Faction>(self) : new Faction(FactionType.Enemy);
+                            int sumTeamId = sumEnemy.TeamId;
+                            Vector3 sumPos = myPos;
+                            float sAngle = (float)(Random.Shared.NextDouble() * Math.PI * 2);
+                            Vector3 minionPos = Engine.Services.MapCreator.GetNearestSafeSpot(
+                                sumPos + new Vector3(MathF.Cos(sAngle) * 5f, 0, MathF.Sin(sAngle) * 5f));
+                            
+                            _deferredAbilityCreates.Add(() => {
+                                var minionEnemy = new Enemy(EnemyType.Swarmer);
+                                minionEnemy.TeamId = sumTeamId;
+                                _world.Create(new Transform(minionPos) { Scale = new Vector3(0.7f) },
+                                    new Health(30.0f), minionEnemy, sumFaction,
+                                    new MeshRenderer("cube") { Color = new Vector4(0.6f, 0.2f, 0.8f, 1) },
+                                    new WeaponTier(WeaponType.Rapid, 1), new AIBehavior());
+                                _world.Create(new Transform(sumPos + Vector3.UnitY * 3.0f),
+                                    new FloatingText("👹 SUMMON!", sumPos + Vector3.UnitY * 3.0f, new Vector4(0.6f, 0.2f, 0.8f, 1), 1.5f),
+                                    new Floating(sumPos.Y + 3.0f, 0.4f, 1.2f, 0.4f));
+                            });
+                        }
+                    }
+                }
+
+                // 👑 BOSS PHASE TRANSITIONS — Hades-style escalation!
+                if (_world.Has<Enemy>(self) && _world.Has<Health>(self))
+                {
+                    ref var bossEnemy = ref _world.Get<Enemy>(self);
+                    if (bossEnemy.IsBoss)
+                    {
+                        ref var bossHP = ref _world.Get<Health>(self);
+                        float hpPercent = bossHP.Current / bossHP.Max;
+                        
+                        // Phase 2 trigger: 66% HP — summon minions, move faster
+                        if (hpPercent <= 0.66f && bossEnemy.Tier < 10) // Tier < 10 = hasn't triggered Phase 2 yet
+                        {
+                            bossEnemy.Tier += 10; // Mark Phase 2 triggered
+                            bossEnemy.MoveSpeed *= 1.5f; // 50% faster!
+                            
+                            var bossFaction = _world.Has<Faction>(self) ? _world.Get<Faction>(self) : new Faction(FactionType.Enemy);
+                            int bossTeam = bossEnemy.TeamId;
+                            Vector3 bossPos = myPos;
+                            
+                            _deferredAbilityCreates.Add(() => {
+                                // Spawn 2 minions
+                                for (int i = 0; i < 2; i++)
+                                {
+                                    float a = (float)(Random.Shared.NextDouble() * Math.PI * 2);
+                                    Vector3 mPos = Engine.Services.MapCreator.GetNearestSafeSpot(
+                                        bossPos + new Vector3(MathF.Cos(a) * 8f, 0, MathF.Sin(a) * 8f));
+                                    var minion = new Enemy(EnemyType.Stalker);
+                                    minion.TeamId = bossTeam;
+                                    _world.Create(new Transform(mPos) { Scale = new Vector3(0.8f) },
+                                        new Health(60.0f), minion, bossFaction,
+                                        new MeshRenderer("cube") { Color = new Vector4(1, 0.5f, 0, 1) },
+                                        new WeaponTier(WeaponType.Rapid, 2), new AIBehavior());
+                                }
+                                _world.Create(new Transform(bossPos + Vector3.UnitY * 5.0f),
+                                    new FloatingText("⚠️ PHASE 2 — MINIONS!", bossPos + Vector3.UnitY * 5.0f, new Vector4(1, 0.5f, 0, 1), 2.5f),
+                                    new Floating(bossPos.Y + 5.0f, 0.5f, 1.5f, 0.5f));
+                            });
+                        }
+                        
+                        // Phase 3 trigger: 33% HP — AOE fire ring + enraged
+                        if (hpPercent <= 0.33f && bossEnemy.Tier < 20) // Tier < 20 = hasn't triggered Phase 3
+                        {
+                            bossEnemy.Tier += 10; // Mark Phase 3 triggered
+                            bossEnemy.MoveSpeed *= 1.3f; // Even faster!
+                            
+                            Vector3 bossPos3 = myPos;
+                            _deferredAbilityCreates.Add(() => {
+                                _world.Create(new Transform(bossPos3 + Vector3.UnitY * 6.0f),
+                                    new FloatingText("🔥🔥 PHASE 3 — ENRAGED! 🔥🔥", bossPos3 + Vector3.UnitY * 6.0f, new Vector4(1, 0.1f, 0, 1), 3.0f),
+                                    new Floating(bossPos3.Y + 6.0f, 0.5f, 1.5f, 0.5f));
+                            });
+                        }
+                        
+                        // Phase 3 active: AOE fire ring every 5s
+                        if (bossEnemy.Tier >= 20)
+                        {
+                            bossEnemy.AbilityTimer += dt;
+                            if (bossEnemy.AbilityTimer >= 5.0f)
+                            {
+                                bossEnemy.AbilityTimer = 0;
+                                Vector3 firePos = myPos;
+                                _deferredAbilityCreates.Add(() => {
+                                    // Spawn 8 fire particles in a ring
+                                    for (int fi = 0; fi < 8; fi++)
+                                    {
+                                        float fAngle = fi * (MathF.PI * 2f / 8f);
+                                        Vector3 fDir = new Vector3(MathF.Cos(fAngle), 0, MathF.Sin(fAngle));
+                                        _world.Create(
+                                            new Transform(firePos + fDir * 3.0f) { Scale = new Vector3(2.0f) },
+                                            new MeshRenderer("sphere") { Color = new Vector4(1, 0.3f, 0, 0.9f) },
+                                            new Particle(fDir * 15.0f, new Vector4(1, 0.1f, 0, 0), 0.6f, 0),
+                                            new Lifetime(0.6f));
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // Shooting Logic continues 🔫⚡
                 if (targetEntity != Entity.Null)
                 {
                     bool isEnemy = _world.Has<Enemy>(self);
@@ -622,8 +1419,13 @@ namespace Engine.ECS.Systems
                         // Super Ammo handled in GameLogicSystem for Players. 
                         // Enemies don't get Super Ammo yet.
 
-                        // Fire rate - enemies fire slower! 🛡️
-                        float actualFireRate = isAIPlayer ? 0.35f : fireRate; // Use enemy's fire rate 🛡️⚔️
+                        // Fire rate - AI players get SearingRounds passive bonus! 🔥
+                        float actualFireRate = isAIPlayer ? 0.35f : fireRate;
+                        // 🎲 Feature #4: SearingRounds passive → faster fire rate!
+                        if (isAIPlayer && _world.Has<Player>(self)) {
+                            var frp = _world.Get<Player>(self);
+                            actualFireRate *= frp.FireRateBonus; // 0.5-1.0x (lower = faster)
+                        }
                         float lastFire = GetLastFireTime(self);
                         float timeSinceLastFire = _totalTime - lastFire;
                         
@@ -671,26 +1473,32 @@ namespace Engine.ECS.Systems
                                 }
                                 catch (Exception ex)
                                 {
-                                    Console.WriteLine($"[CombatSystem] Raycast Error: {ex.Message} - Defaulting to TRUE LOS ⚠️");
+                                    // Removed: Console raycast error log (perf)
                                     hasLOS = true; // Fallback to allow shooting if physics fails
                                 }
                             }
                             else
                             {
-                                // ENEMIES: Use Cheap MapData Grid Check (Performance) 📉
+                                // ENEMIES: Thorough tile-stepping LOS — checks EVERY tile along path! 🧱
                                 float tileSize = Engine.Services.MapCreator.TileSize;
                                 var mapData = Engine.Services.MapCreator.MapData;
                                 int mapW = Engine.Services.MapCreator.Width;
                                 int mapH = Engine.Services.MapCreator.Height;
                                 
-                                for (float t = 0.2f; t < 0.9f; t += 0.2f)
+                                // Step through every tile along the ray
+                                float stepSize = tileSize * 0.5f; // Half-tile steps for accuracy
+                                float totalDist = Vector3.Distance(selfT.Position, targetPos);
+                                int steps = Math.Max(2, (int)(totalDist / stepSize));
+                                
+                                for (int s = 1; s < steps; s++)
                                 {
+                                    float t = (float)s / steps;
                                     Vector3 checkPoint = Vector3.Lerp(selfT.Position, targetPos, t);
                                     int tx = (int)(checkPoint.X / tileSize);
                                     int tz = (int)(checkPoint.Z / tileSize);
                                     if (tx >= 0 && tx < mapW && tz >= 0 && tz < mapH)
                                     {
-                                        if (mapData[tx, tz] == 1) // Wall
+                                        if (mapData[tx, tz] == 1) // Wall!
                                         {
                                             hasLOS = false;
                                             break;
@@ -745,7 +1553,51 @@ namespace Engine.ECS.Systems
                             }
                             else
                             {
-                                GameEngine.Instance?.SpawnProjectile(spawnPos, shootDir, 0, self.Id, myFaction, wt);
+                                // 🔫 ENTER THE GUNGEON — Enemy shot patterns per type!
+                                if (isEnemy && _world.Has<Enemy>(self))
+                                {
+                                    var shotEnemy = _world.Get<Enemy>(self);
+                                    switch (shotEnemy.Type)
+                                    {
+                                        case EnemyType.Tank:
+                                            // TRIPLE SPREAD — 3 projectiles in 15° arc
+                                            for (int si = -1; si <= 1; si++)
+                                            {
+                                                float spreadAngle = si * 0.26f; // ~15°
+                                                Vector3 spreadDir = Vector3.Transform(shootDir, 
+                                                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, spreadAngle));
+                                                GameEngine.Instance?.SpawnProjectile(spawnPos, spreadDir, 0, self.Id, myFaction, wt);
+                                            }
+                                            break;
+                                            
+                                        case EnemyType.Charger:
+                                            // SHOTGUN BURST — 5 pellets in tight cone
+                                            for (int ci = 0; ci < 5; ci++)
+                                            {
+                                                float cAngle = (ci - 2) * 0.12f; // ~7° per pellet
+                                                Vector3 cDir = Vector3.Transform(shootDir,
+                                                    Quaternion.CreateFromAxisAngle(Vector3.UnitY, cAngle));
+                                                GameEngine.Instance?.SpawnProjectile(spawnPos, cDir, 0, self.Id, myFaction, wt);
+                                            }
+                                            break;
+                                            
+                                        case EnemyType.Assassin:
+                                            // DUAL RAPID — 2 shots offset
+                                            Vector3 rightOffset = Vector3.Cross(shootDir, Vector3.UnitY) * 1.5f;
+                                            GameEngine.Instance?.SpawnProjectile(spawnPos + rightOffset, shootDir, 0, self.Id, myFaction, wt);
+                                            GameEngine.Instance?.SpawnProjectile(spawnPos - rightOffset, shootDir, 0, self.Id, myFaction, wt);
+                                            break;
+                                            
+                                        default:
+                                            // Single shot (Swarmer, Stalker, Healer, Sniper, etc.)
+                                            GameEngine.Instance?.SpawnProjectile(spawnPos, shootDir, 0, self.Id, myFaction, wt);
+                                            break;
+                                    }
+                                }
+                                else
+                                {
+                                    GameEngine.Instance?.SpawnProjectile(spawnPos, shootDir, 0, self.Id, myFaction, wt);
+                                }
                             }
                             
                             SetLastFireTime(self, _totalTime);
@@ -753,6 +1605,10 @@ namespace Engine.ECS.Systems
                     }
                 }
             });
+            
+            // 🔥 Flush deferred enemy ability creates (SAFE — outside all queries)
+            foreach (var action in _deferredAbilityCreates) action();
+            _deferredAbilityCreates.Clear();
         }
 
         private float GetLastFireTime(Entity e)

@@ -27,10 +27,14 @@ public class PhysicsSystem : IDisposable, ISystem
         _bufferPool = new BufferPool();
         _threadDispatcher = new ThreadDispatcher(Math.Max(1, Environment.ProcessorCount - 1));
         
+        // Maritime mode: zero gravity (ships float). Tank mode: normal gravity.
+        bool isNaval = GameEngine.Instance?.IsMaritimeMode == true;
+        var gravity = isNaval ? Vector3.Zero : new Vector3(0, -10, 0);
+        
         _simulation = Simulation.Create(
             _bufferPool, 
             new NarrowPhaseCallbacks(), 
-            new PoseIntegratorCallbacks(new Vector3(0, -10, 0), 0.15f, 0.15f), // FIXED: 0.15 for natural gravity, 0.85 was too high! 🛡️🏎️⚡
+            new PoseIntegratorCallbacks(gravity, 0.15f, 0.15f),
             new SolveDescription(8, 1));
     }
 
@@ -55,26 +59,25 @@ public class PhysicsSystem : IDisposable, ISystem
             if (b.IsCreated && (b.Type == BodyType.Dynamic || b.Type == BodyType.Kinematic) && _simulation.Bodies.BodyExists(b.Handle))
             {
                 // Skip projectiles ENTIRELY — they use manual movement in ProjectileSystem
-                // BepuPhysics kinematic bodies don't auto-move, so syncing back would
-                // overwrite manual position updates with the static spawn position.
                 if (_world.Has<Projectile>(e)) return;
 
-            // Skip tanks — they use manual movement in TankMovementSystem
-            if (_world.Has<TankComponent>(e)) return;
+                // Skip tanks — they use manual movement in TankMovementSystem
+                if (_world.Has<TankComponent>(e)) return;
 
                 var bodyRef = _simulation.Bodies.GetBodyReference(b.Handle);
                 Vector3 pos = bodyRef.Pose.Position;
                 Quaternion rot = bodyRef.Pose.Orientation;
 
-                // --- 🛡️ ENGINE STABILITY CONSTRAINTS ---
+                // --- 🛡️ SHIP WATERLINE CLAMP (unconditional) ---
                 if (_world.Has<ShipComponent>(e))
                 {
-                    if (Math.Abs(pos.Y - 0.1f) > 0.001f) { pos.Y = 0.1f; bodyRef.Pose.Position = pos; }
-                    if (Math.Abs(bodyRef.Velocity.Linear.Y) > 0.001f) { bodyRef.Velocity.Linear.Y = 0; }
-                }
+                    var shipComp = _world.Get<ShipComponent>(e);
+                    float desiredY = shipComp.IsSubmerged ? -5.0f : 0.0f;
+                    // ALWAYS force Y and kill vertical velocity — gravity fights us every frame
+                    pos.Y = desiredY;
+                    bodyRef.Pose.Position = pos;
+                    bodyRef.Velocity.Linear.Y = 0;
 
-                if (_world.Has<ShipComponent>(e))
-                {
                     // Force Ships Upright (Lock Pitch/Roll)
                     float yaw = MathF.Atan2(2.0f * (rot.Y * rot.W + rot.X * rot.Z), 1.0f - 2.0f * (rot.X * rot.X + rot.Y * rot.Y));
                     rot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);

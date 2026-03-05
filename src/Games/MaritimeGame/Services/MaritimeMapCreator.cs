@@ -88,16 +88,16 @@ namespace MaritimeGame.Services
             // SUBTLE GRID ON WATER SURFACE - scale reference lines
             float mapW = width * tileSize;
             float mapH = height * tileSize;
-            float gridSpacing = 1000.0f;      // Grid every 1km
-            float gridY = 8.0f;               // Above max wave peaks (Gerstner waves reach ~5u)
-            Vector4 gridColor = new Vector4(0.05f, 0.35f, 0.45f, 1.0f); // Dark teal - contrasts with ocean
-            float lineThickness = 2.0f;       // Thin
+            float gridSpacing = 5000.0f;      // Grid every 5km
+            float gridY = 3.0f;               // Well above ocean plane (Y=0) to prevent z-fighting
+            Vector4 gridColor = new Vector4(0.15f, 0.25f, 0.45f, 0.5f); // Subtle dark blue, semi-transparent
+            float lineThickness = 4.0f;
 
             // Horizontal lines (along X axis)
             for (float z = 0; z <= mapH; z += gridSpacing)
             {
                 engine.World.Create(
-                    new Transform(new Vector3(mapW / 2f, gridY, z)) { Scale = new Vector3(mapW, 0.5f, lineThickness) },
+                    new Transform(new Vector3(mapW / 2f, gridY, z)) { Scale = new Vector3(mapW, 0.1f, lineThickness) },
                     new MeshRenderer("cube") { Color = gridColor, ShaderId = "unlit" }
                 );
             }
@@ -105,7 +105,7 @@ namespace MaritimeGame.Services
             for (float x = 0; x <= mapW; x += gridSpacing)
             {
                 engine.World.Create(
-                    new Transform(new Vector3(x, gridY, mapH / 2f)) { Scale = new Vector3(lineThickness, 0.5f, mapH) },
+                    new Transform(new Vector3(x, gridY, mapH / 2f)) { Scale = new Vector3(lineThickness, 0.1f, mapH) },
                     new MeshRenderer("cube") { Color = gridColor, ShaderId = "unlit" }
                 );
             }

@@ -18,12 +18,11 @@ vec3 rotate_vector(vec3 v, vec4 q) {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
-// Gerstner Wave — realistic ocean displacement
+// Gerstner Wave — realistic ocean displacement (PERF: reduced octaves)
 vec3 gerstnerWave(vec3 pos, float amplitude, float wavelength, vec2 direction, float speed) {
-    float k = 2.0 * 3.14159 / wavelength;
+    float k = 6.28318 / wavelength;
     float f = k * (dot(direction, pos.xz) - speed * uTime);
     float steepness = 0.4;
-
     return vec3(
         steepness * amplitude * direction.x * cos(f),
         amplitude * sin(f),
@@ -32,31 +31,21 @@ vec3 gerstnerWave(vec3 pos, float amplitude, float wavelength, vec2 direction, f
 }
 
 void main() {
-    // 1. Scale
     vec3 scaledPos = aPos * uScale;
-
-    // 2. Rotate
     vec3 rotatedPos = rotate_vector(scaledPos, uRotation);
-
-    // 3. Translate
     vec3 worldPos = rotatedPos + uPosition;
 
-    // 4. Gerstner wave displacement (multiple octaves)
+    // 2 wave octaves (was 4 — saves 4 sin/cos per vertex)
     vec3 wave1 = gerstnerWave(worldPos, 2.5, 120.0, normalize(vec2(1.0, 0.3)), 15.0);
     vec3 wave2 = gerstnerWave(worldPos, 1.5, 80.0,  normalize(vec2(-0.4, 1.0)), 10.0);
-    vec3 wave3 = gerstnerWave(worldPos, 0.8, 40.0,  normalize(vec2(0.7, -0.5)), 20.0);
-    vec3 wave4 = gerstnerWave(worldPos, 0.3, 15.0,  normalize(vec2(-0.3, 0.8)), 8.0);
+    worldPos += wave1 + wave2;
 
-    worldPos += wave1 + wave2 + wave3 + wave4;
-
-    // 5. Compute wave normal via cross product of partial derivatives
+    // Approximate normal from just 2 dominant waves (skip tangent sampling)
     float eps = 0.5;
     vec3 pX = worldPos + vec3(eps, 0, 0);
     vec3 pZ = worldPos + vec3(0, 0, eps);
-    pX += gerstnerWave(pX, 2.5, 120.0, normalize(vec2(1.0, 0.3)), 15.0)
-        + gerstnerWave(pX, 1.5, 80.0, normalize(vec2(-0.4, 1.0)), 10.0);
-    pZ += gerstnerWave(pZ, 2.5, 120.0, normalize(vec2(1.0, 0.3)), 15.0)
-        + gerstnerWave(pZ, 1.5, 80.0, normalize(vec2(-0.4, 1.0)), 10.0);
+    pX += gerstnerWave(pX, 2.5, 120.0, normalize(vec2(1.0, 0.3)), 15.0);
+    pZ += gerstnerWave(pZ, 2.5, 120.0, normalize(vec2(1.0, 0.3)), 15.0);
 
     vec3 tangentX = pX - worldPos;
     vec3 tangentZ = pZ - worldPos;
@@ -64,6 +53,5 @@ void main() {
 
     vFragPos = worldPos;
     vTexCoord = aTexCoord;
-
     gl_Position = uProj * uView * vec4(worldPos, 1.0);
 }
